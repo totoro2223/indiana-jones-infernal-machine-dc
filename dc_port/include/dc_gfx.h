@@ -20,7 +20,8 @@ typedef struct {
     uint32_t us_walk;                             /* CPU: recorrer la lista y emitir */
     uint32_t us_wait;                             /* espera al PVR */
 } DcGfxStats;
-extern DcGfxStats dc_gfx_stats; /* del ultimo fotograma */
+extern DcGfxStats dc_gfx_stats;
+extern volatile uint32_t dc_gfx_frames; /* cuadros presentados */ /* del ultimo fotograma */
 extern uint32_t dc_gfx_unhandled[8]; /* primeros comandos sin tratar (w0) desde el arranque */
 
 /* --- entre dc_naboo.c y dc_tex.c -------------------------------------------------- */

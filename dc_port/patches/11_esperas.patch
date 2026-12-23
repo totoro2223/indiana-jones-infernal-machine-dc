@@ -1,0 +1,45 @@
+--- a/musyx/runtime/hardware_cache.c
++++ b/musyx/runtime/hardware_cache.c
+@@ -457,8 +457,9 @@
+ /* musyx: hardware.c (hwFreeVoiceTable, iso:hwFreeVoiceTable, n64_ijim) */
+ 
+ 
++extern void dc_spin(void); /* DC: atiende eventos mientras espera */
+ void hwFreeVoiceTable(void) {
+-  while (msx_hw_rsp_busy) {}
++  while (msx_hw_rsp_busy) dc_spin();
+   SAL_FREE(msx_hw_hooks, (void *)voice_rt_tbl_pp);
+ }
+ 
+--- a/musyx/runtime/hardware_studio.c
++++ b/musyx/runtime/hardware_studio.c
+@@ -684,9 +684,10 @@
+ /* musyx: hardware.c (hwFrameDone, iso:hwFrameDone, n64_ijim) */
+ 
+ 
++extern void dc_spin(void); /* DC: atiende eventos mientras espera */
+ void hwFrameDone(void) {
+   (*(volatile s16 *)(&voice_slots_left_h)) = audio_voice_count_h;
+-  while ((*(volatile s16 *)(&voice_slots_left_h)) > 0) {}
++  while ((*(volatile s16 *)(&voice_slots_left_h)) > 0) dc_spin();
+   SAL_FRAME_CB(msx_hw_hooks, hwMixerUpdate);
+ }
+ 
+--- a/musyx/runtime/snd_synthapi.c
++++ b/musyx/runtime/snd_synthapi.c
+@@ -283,6 +283,7 @@
+ 
+ /* --- member 11: sndIsIdle --- */
+ /* musyx: snd_synthapi.c (sndIsIdle) */
++extern void dc_spin(void);
+ s32 sndIsIdle(void) {
+     s32 i;
+     u8 res = 0;
+@@ -297,6 +298,7 @@
+         }
+         synthIdleWaitActive = 0;
+     }
++    if (res != 0) dc_spin(); /* DC: quien pregunta suele esperar en bucle */
+     return res == 0;
+ }
+ 

@@ -1248,6 +1248,7 @@ void dc_gfx_init(void)
     PVR_SET(PVR_PT_ALPHA_REF, PT_REF);
 }
 
+volatile uint32_t dc_gfx_frames;
 void dc_gfx_submit(uint32_t dl)
 {
     uint64_t a, b;
@@ -1286,6 +1287,12 @@ void dc_gfx_submit(uint32_t dl)
         }
     pvr_scene_finish();
     dc_gfx_stats.us_walk = timer_us_gettime64() - b;
+    if (dc_gfx_frames++ % 300 == 0) {
+        const DcGfxStats *s = &dc_gfx_stats;
+        printf("[gfx] cuadro %lu: %lu ordenes, %lu tri, %lu perdidos, sin textura %lu, subidas %lu, sin tratar %lu (%08lx), CPU %lu us, espera %lu us, VRAM libre %lu KB\n",
+               dc_gfx_frames, s->cmds, s->tris, s->dropped, s->tex_missing, s->tex_uploads, s->unhandled, dc_gfx_unhandled[0],
+               s->us_walk, s->us_wait, (unsigned long)pvr_mem_available() / 1024);
+    }
 }
 
 void dc_gfx_snapshot(uint16_t *dst, int w, int h)

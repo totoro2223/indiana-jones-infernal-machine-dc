@@ -1,0 +1,68 @@
+--- a/main/sys/mode_launch.c
++++ b/main/sys/mode_launch.c
+@@ -143,7 +143,7 @@
+   u32 len;
+   mode_starter_fptr_pp = (u32)(display_mode_latch_ff_screen_cfg_ptr_getter(0));
+   level_load_inverted_mode_bit11_flag = ((((ModeCfg *)mode_starter_fptr_pp)->mode_flags >> 11) ^ 1) & 1;
+-  dslot_dev_base_w = (((ModeCfg *)mode_starter_fptr_pp)->mode_flags & 0x400) ? (0x80400000U) : (boot_type_flag_w | 0x80000000U);
++  dslot_dev_base_w = boot_type_flag_w | 0x80000000U; /* DC: no hay 4 MB fijos */
+   if (level_load_inverted_mode_bit11_flag != 0)
+   {
+     exception_vector_install_entry();
+@@ -165,10 +165,7 @@
+       vaddr += 0x20000U;
+     }
+ 
+-    __osPiRawStartDma(0, (u32) g_overlay_rom_start, (void *) ((u32)dslot_dev_base_w), (u32) boot_thread_entry_byte_buffer);
+-    while ((osPiGetStatus() & 3) != 0)
+-    {
+-    }
++    /* DC: los overlays estan enlazados */
+ 
+   }
+   w = ((ModeCfg *)mode_starter_fptr_pp)->w;
+@@ -231,7 +228,7 @@
+     present_barrier_and_frame_record_drain();
+     snd_exit_if_active();
+     if (level_load_inverted_mode_bit11_flag != 0) {
+-        dslot_dev_base_w = (((ModeCfg *)mode_starter_fptr_pp)->mode_flags & 0x400) ? (s32)(K0BASE | 0x400000) : (boot_type_flag_w | (s32)K0BASE);
++        dslot_dev_base_w = boot_type_flag_w | (s32)K0BASE;
+         ie = os_disable_interrupts();
+         entry_point_init_pass();
+         level_load_buffers_zero_init( (ModeCfg *)mode_starter_fptr_pp);
+@@ -438,34 +435,7 @@
+     s32 *v2;
+ 
+     g_boot_os_finalrom_flag = 1;
+-    __osSetSR(__osGetSR() | 0x20000000);
+-    __osSetFpcCsr(0x01000800);
+-    while (__osSiRawReadIo(0x1FC007FC, &siIoWord) != 0) {}
+-    while (__osSiRawWriteIo(0x1FC007FC, siIoWord | 8) != 0) {}
+-    v0 = (s32 *)(K0BASE | 128);
+-    v0[0] = __osExceptionPreamble[0];
+-    v0[1] = __osExceptionPreamble[1];
+-    v0[2] = __osExceptionPreamble[2];
+-    v0[3] = __osExceptionPreamble[3];
+-    v1 = (s32 *)(K0BASE | 0x100);
+-    v1[0] = __osExceptionPreamble[0];
+-    v1[1] = __osExceptionPreamble[1];
+-    v1[2] = __osExceptionPreamble[2];
+-    v1[3] = __osExceptionPreamble[3];
+-    v2 = (s32 *)(K0BASE | 0x180);
+-    v2[0] = __osExceptionPreamble[0];
+-    v2[1] = __osExceptionPreamble[1];
+-    v2[2] = __osExceptionPreamble[2];
+-    v2[3] = __osExceptionPreamble[3];
+-    os_writeback_dcache((void *)K0BASE, 0x190);
+-    osInvalICache((void *)K0BASE, 0x190);
+-    piIoWord = 0;
+-    __osPiRawReadIo(4, &piIoWord);
+-    val = piIoWord & ~0xF;
+-    piIoWord = val;
+-    if (val != 0) {
+-        g_boot_os_clock_rate = val;
+-    }
++    /* DC: sin PIF, vectores de excepcion ni cartucho */
+     g_boot_os_clock_rate = g_boot_os_clock_rate * 3 / 4;
+     if (osResetType == 0) {
+         bzero(osAppNMIBuffer, 0x40);

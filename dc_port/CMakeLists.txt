@@ -8,12 +8,13 @@ set(PORTS $ENV{KOS_BASE}/../kos-ports)
 set(GAME ${REPO}/decomp/src/matching)
 set(PC ${REPO}/pc_port)
 
-# --- Juego: los TU originales; vimgr/pimgr usan la variante de 4 bytes del pc_port ---
+# --- Juego: los TU originales; el hardware (libultra/io) lo sustituye src/dc_hw.c ---
 file(GLOB_RECURSE game_src CONFIGURE_DEPENDS ${GAME}/*.c)
-list(FILTER game_src EXCLUDE REGEX "/libultra/(libc|gu)/|/libultra/io/(pimgr|conteep(probe|longread|longwrite))\\.c$|/main/io/heap\\.c$")
-# Ganchos del guardado rapido: el parche 01 del pc_port, aplicado sobre una copia.
-# y el del render: texturas de nivel ya en VRAM y el orden de bytes de dl_renderer.c.
-file(COPY ${PC}/patches/decomp/01_savestates.patch ${CMAKE_CURRENT_SOURCE_DIR}/patches/10_dc_gfx.patch DESTINATION ${CMAKE_BINARY_DIR}/patches)
+list(FILTER game_src EXCLUDE REGEX "/libultra/(libc|gu|io)/|/libultra/os/(gettime|settime|settimer|timerintr|initialize|virtualtophysical|(re)?setglobalintmask)\\.c$|/main/io/heap\\.c$")
+# Parches sobre una copia: ganchos del guardado rapido (01 del pc_port) y los de patches/.
+file(GLOB dc_patches CONFIGURE_DEPENDS patches/*.patch)
+file(REMOVE_RECURSE ${CMAKE_BINARY_DIR}/patches)
+file(COPY ${PC}/patches/decomp/01_savestates.patch ${dc_patches} DESTINATION ${CMAKE_BINARY_DIR}/patches)
 execute_process(COMMAND ${Python3_EXECUTABLE} ${PC}/tools/apply_decomp_patches.py
   --src-dir ${GAME} --patch-dir ${CMAKE_BINARY_DIR}/patches --out-dir ${CMAKE_BINARY_DIR}/patched
   --manifest ${CMAKE_BINARY_DIR}/patched.txt COMMAND_ERROR_IS_FATAL ANY)
@@ -24,7 +25,7 @@ foreach(rel ${patched})
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GAME}/${rel})
 endforeach()
 list(APPEND game_src ${PC}/src/hle/pc_worldsnap.c
-  ${PC}/src/matched_compat/libultra/io/pimgr.c ${PC}/src/matched_compat/main/io/heap.c)
+  ${PC}/src/matched_compat/main/io/heap.c)
 add_library(game OBJECT ${game_src})
 target_include_directories(game PRIVATE include ${REPO}/decomp/include ${REPO}/decomp ${PC}/include)
 target_compile_definitions(game PRIVATE PC_PORT=1)
@@ -37,7 +38,7 @@ set_source_files_properties(${GAME}/musyx/runtime/snd_midictrl.c PROPERTIES COMP
 
 # --- Capa de Dreamcast y rutinas ASM del original ya escritas en C en el pc_port ----
 add_library(base OBJECT
-  src/main.c src/dc_os.c src/dc_save.c src/dc_selftest.c src/dc_asmtest.c src/dc_switch.S src/dc_math.S src/dc_geom.S src/dc_naboo.c src/dc_tex.c
+  src/main.c src/dc_os.c src/dc_hw.c src/dc_data.c src/dc_stub.c src/dc_save.c src/dc_selftest.c src/dc_asmtest.c src/dc_switch.S src/dc_math.S src/dc_geom.S src/dc_naboo.c src/dc_tex.c
   ${PC}/src/hle/pc_hle_asm_rewrites.c ${PC}/src/hle/pc_hle_closure_stubs.c
   ${PC}/src/hle/pc_hle_cog_vm.c ${PC}/src/hle/pc_cache_range.c ${PC}/src/hle/pc_libm_alias.c)
 target_include_directories(base PRIVATE include ${PC}/include ${PORTS}/include)
@@ -48,7 +49,9 @@ if(DC_GFX_TEST)
   target_sources(base PRIVATE src/dc_gfxtest.c)
   target_compile_definitions(base PRIVATE DC_GFX_TEST)
 endif()
-
+# 4 MB como la N64 sin Expansion Pak, aunque la arena este en otra direccion (dc_hw.c).
+set_source_files_properties(${PC}/src/matched_compat/main/io/heap.c PROPERTIES COMPILE_DEFINITIONS
+  "get_dslot_dev_base_offset=ref_get_dslot_dev_base_offset;assert_fail_format_copy_and_halt=ref_assert_fail_format_copy_and_halt")
 # Lo que ya esta en ASM (dc_math.S): la version en C queda como ref_* para dc_asmtest.c.
 set_source_files_properties(${PC}/src/hle/pc_hle_asm_rewrites.c PROPERTIES COMPILE_DEFINITIONS
   "math_scalar_util_3=ref_math_scalar_util_3;math_scalar_util_4=ref_math_scalar_util_4;math_scalar_util_5=ref_math_scalar_util_5;rle_zero_fill_writer=ref_rle_zero_fill_writer")
@@ -80,3 +83,12 @@ file(WRITE ${CMAKE_BINARY_DIR}/zsyms.txt "${syms}\n")
 execute_process(COMMAND ${CMAKE_OBJCOPY} --redefine-syms=${CMAKE_BINARY_DIR}/zsyms.txt
   ${PORTS}/lib/libz.a ${CMAKE_BINARY_DIR}/libdcz.a COMMAND_ERROR_IS_FATAL ANY)
 target_link_libraries(ijim_dc.elf PRIVATE ${CMAKE_BINARY_DIR}/libdcz.a pthread)
+
+option(IJIM_SELFTEST "Autopruebas de VMU, ASM y planificador en vez del juego" OFF)
+if(IJIM_SELFTEST)
+  target_compile_definitions(base PRIVATE IJIM_SELFTEST=1)
+endif()
+option(IJIM_STRICT "MMU encendida: un puntero nulo falla en vez de leer la BIOS" OFF)
+if(IJIM_STRICT)
+  target_compile_definitions(base PRIVATE IJIM_STRICT=1)
+endif()
