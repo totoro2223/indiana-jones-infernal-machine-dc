@@ -468,7 +468,7 @@ static void quiet_unloaded(void)
 enum { FREE, STARTING, PLAYING, STOPPING };
 static struct {
     volatile uint8_t state;
-    uint8_t count, prio, vol, pan, span, fx, studio, asked, live;
+    uint8_t count, prio, vol, pan, span, fx, studio, asked, live, due; /* due: toca subir y el disco no llego */
     int voice;
     uint32_t id, frq, pos, total; /* total: muestras */
     uint64_t t0;                  /* us en los que empieza a sonar */
@@ -511,23 +511,44 @@ static int st_upload(int s)
     return 1;
 }
 
-/* Desde el hilo de escritura: cada mitad que termina de sonar se sustituye por la siguiente. */
+/* Muestra que esta leyendo un canal, segun el propio AICA. */
+uint32_t dc_snd_play_pos(int ch)
+{
+    static mutex_t lock = MUTEX_INITIALIZER;
+    uint32_t p;
+    mutex_lock(&lock);
+    g2_write_8(0xa070280d, ch);
+    timer_spin_delay_us(50); /* el AICA refresca el registro en cada muestra (23 us) */
+    p = g2_read_32(0xa0702814) & 0xffff;
+    mutex_unlock(&lock);
+    return p;
+}
+
+/* Desde el hilo de escritura: cada mitad que termina de sonar se sustituye por la siguiente. La hora
+ * solo dice cuando mirar: el canal se va separando de ella (un 0,4 % en Flycast). */
 static void st_feed(int s)
 {
     uint64_t t = timer_us_gettime64();
-    uint32_t played, free_at;
-    if (!g_st[s].live || t < g_st[s].t0)
+    uint32_t pos;
+    int playing_old;
+    if (!g_st[s].live || t < g_st[s].t0 + 100000)
         return;
-    played = (uint32_t)(t - g_st[s].t0) * g_st[s].rate;
-    free_at = (g_st[s].half - 1) * HALF * 2;
-    if (played < free_at + 256) /* margen: lo que el AICA lee por adelantado y la deriva de los relojes */
+    if (!g_st[s].due && (uint32_t)(t - g_st[s].t0) * g_st[s].rate < (g_st[s].half - 1) * HALF * 2)
+        return;
+    pos = dc_snd_play_pos(channel(g_st[s].voice));
+    playing_old = (pos / (HALF * 2) & 1) == (g_st[s].half & 1);
+    if (!g_st[s].due && (playing_old || pos % (HALF * 2) < 64)) /* 64: lo que el AICA lee por adelantado */
         return;
     if (g_st[s].r[0].done < 0 || g_st[s].r[1].done < 0) { /* disco sucio: insistir */
         int k = g_st[s].r[0].done < 0 ? 0 : 1;
         dc_read_async(&g_st[s].r[k]);
     }
-    if (st_upload(s) && played > free_at + HALF * 2)
-        dc_snd_stats.starved++;
+    if (!st_upload(s))
+        g_st[s].due = 1;
+    else {
+        dc_snd_stats.starved += g_st[s].due && playing_old;
+        g_st[s].due = 0;
+    }
 }
 
 static void st_start(int s)
@@ -543,7 +564,7 @@ static void st_start(int s)
         g_st[s].state = FREE;
         return;
     }
-    g_st[s].half = 0;
+    g_st[s].half = g_st[s].due = 0;
     st_upload(s);
     st_upload(s);
     hwInitSamplePlayback(v, g_st[s].studio, &smp, 1);

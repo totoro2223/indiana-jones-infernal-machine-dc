@@ -1,6 +1,5 @@
 /* Autoprueba del sonido (DC_SND_TEST): datos reales del disco, un hilo de video como el del juego y
- * comprobaciones sobre los registros y la RAM del AICA. Nadie la escucha.
- * Aqui dc_data.h esta implementado a lo bruto, solo para esto. */
+ * comprobaciones sobre los registros y la RAM del AICA. Nadie la escucha. */
 #include <dc/g2bus.h>
 #include <dc/spu.h>
 #include <kos.h>
@@ -29,87 +28,11 @@ extern uint32_t sndSeqGetValid(uint32_t);
 extern uint32_t sndStreamAlloc(uint32_t, uint32_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t), sndStreamCheck(uint32_t);
 extern void streamInit(uint32_t), streamExit(void), sndStreamFree(uint32_t);
 extern int dc_snd_probe(int v, uint32_t *smp, uint32_t *pos, float *hz);
-extern uint32_t dc_snd_addr(int id);
+extern uint32_t dc_snd_addr(int id), dc_snd_play_pos(int ch);
 
+extern uint32_t last_rnd;
 static int g_bad;
 #define CHECK(c, ...) do { int ok_ = (c); printf("[sonido] %s ", ok_ ? "bien " : "FALLO"); printf(__VA_ARGS__); printf("\n"); g_bad += !ok_; } while (0)
-
-/* --- dc_data.h -------------------------------------------------------------------------------- */
-static uint8_t *g_bundle[2];
-static mutex_t g_lock = MUTEX_INITIALIZER;
-static condvar_t g_cond = COND_INITIALIZER;
-static DcRead *g_queue;
-static int g_slow; /* ms que tarda de mas cada lectura */
-
-static uint8_t *read_all(const char *path, uint32_t off, uint32_t len)
-{
-    file_t f = fs_open(path, O_RDONLY);
-    uint8_t *p;
-    if (!len)
-        len = fs_total(f);
-    p = memalign(32, len);
-    fs_seek(f, off, SEEK_SET);
-    fs_read(f, p, len);
-    fs_close(f);
-    return p;
-}
-
-static const uint8_t *section(uint32_t key, uint32_t *size)
-{
-    int b, i;
-    for (b = 0; b < 2; b++) {
-        const uint32_t *h = (const uint32_t *)g_bundle[b];
-        for (i = 0; i < (int)h[1]; i++)
-            if (h[2 + i * 3] == key) {
-                if (size)
-                    *size = h[4 + i * 3];
-                return g_bundle[b] + h[3 + i * 3];
-            }
-    }
-    return NULL;
-}
-const uint8_t *dc_data_table(int n, uint32_t *size) { return section(0x80000000u | n, size); }
-
-static void *reader(void *arg)
-{
-    static char name[16];
-    file_t f = -1;
-    (void)arg;
-    for (;;) {
-        DcRead *r;
-        mutex_lock(&g_lock);
-        while (!g_queue)
-            cond_wait(&g_cond, &g_lock);
-        r = g_queue;
-        g_queue = r->next;
-        mutex_unlock(&g_lock);
-        if (strcmp(name, r->file)) {
-            char path[24] = "/cd/";
-            fs_close(f);
-            strcat(path, strcpy(name, r->file));
-            f = fs_open(path, O_RDONLY);
-        }
-        if (g_slow)
-            thd_sleep(g_slow);
-        fs_seek(f, r->off, SEEK_SET);
-        r->done = fs_read(f, r->dst, r->len) == (ssize_t)r->len ? 1 : -1;
-    }
-    return NULL;
-}
-void dc_read_async(DcRead *r)
-{
-    DcRead **p;
-    r->done = 0;
-    r->next = NULL;
-    mutex_lock(&g_lock);
-    for (p = &g_queue; *p; p = &(*p)->next)
-        ;
-    *p = r;
-    cond_signal(&g_cond);
-    mutex_unlock(&g_lock);
-}
-
-void dc_data_refeed(void) {}
 
 /* --- Entorno del juego ---------------------------------------------------------------------------- */
 void *dc_sndtest_alloc(uint32_t size, uint16_t flags) { (void)flags; return memalign(32, size); }
@@ -125,13 +48,14 @@ static uint32_t g_vi_buf[4];
 static volatile int g_hog; /* ms de trabajo sin ceder en cada vblank, como un cuadro pesado */
 static void video(void *arg)
 {
+    uint64_t busy;
     osCreateMesgQueue(&g_vi, g_vi_buf, 1);
     osSetEventMesg(7, &g_vi, 0);
     osStartThread(arg);
     for (;;) {
         osRecvMesg(&g_vi, NULL, 1);
-        if (g_hog)
-            timer_spin_sleep(rand() % g_hog);
+        for (busy = timer_ms_gettime64() + (g_hog ? rand() % g_hog : 0); timer_ms_gettime64() < busy;)
+            ;
         if (g_update)
             g_update();
     }
@@ -144,16 +68,6 @@ static void wait_ms(int ms)
 }
 
 /* --- Medidas ----------------------------------------------------------------------------------------- */
-static uint32_t play_pos(int ch)
-{
-    uint32_t p;
-    g2_fifo_wait();
-    g2_write_8(0xa070280d, ch);
-    timer_spin_delay_us(100);
-    p = g2_read_32(0xa0702814) & 0xffff;
-    return p;
-}
-
 #define KEYS 256
 static struct { uint32_t frame; int smp; } g_keys[KEYS];
 static int g_nkeys;
@@ -163,6 +77,12 @@ void dc_sndtest_keyon(uint32_t frame, int smp)
         g_keys[g_nkeys].frame = frame;
         g_keys[g_nkeys++].smp = smp;
     }
+}
+
+static int by_frame(const void *a, const void *b)
+{
+    const uint32_t *x = a, *y = b;
+    return x[0] != y[0] ? (x[0] > y[0]) - (x[0] < y[0]) : (int)x[1] - (int)y[1];
 }
 
 static int voice_of(uint32_t smp, int *ch, float *hz)
@@ -182,11 +102,11 @@ static const Dir *dir(int i) { return (const Dir *)(dc_data_table(1, NULL) + 4) 
 static void check_rate(const char *what, int ch, float hz, uint32_t start, uint32_t end)
 {
     uint64_t t0 = timer_us_gettime64(), t1;
-    uint32_t p0 = play_pos(ch), p1;
+    uint32_t p0 = dc_snd_play_pos(ch), p1;
     float got, sec;
     wait_ms(250);
     t1 = timer_us_gettime64();
-    p1 = play_pos(ch);
+    p1 = dc_snd_play_pos(ch);
     sec = (float)(uint32_t)(t1 - t0) / 1e6f;
     got = p1 >= p0 ? p1 - p0 : p1 + (end - start) - p0;
     got /= sec;
@@ -201,52 +121,66 @@ static void read_wait(DcRead *r)
         dc_snd_wait();
 }
 
-/* Entrega un nivel como lo hara dc_data.c y compara la RAM del AICA con el disco. */
+static uint32_t sum_of(const uint8_t *p, uint32_t len)
+{
+    uint32_t h = 2166136261u;
+    while (len--)
+        h = (h ^ *p++) * 16777619u;
+    return h;
+}
+
+static uint8_t g_smp[70000] __attribute__((aligned(32)));
+/* Entrega un nivel como dc_data.c y, con todo ya puesto, compara la RAM del AICA con el disco. */
 static void level(const char *file)
 {
-    uint8_t *head = read_all(file, 0, 8192), *data;
+    static uint8_t head[8192] __attribute__((aligned(32)));
+    static uint16_t want[400];
+    static uint32_t sum[400];
     const uint32_t *h = (const uint32_t *)head;
     const uint16_t *ids = (const uint16_t *)(h + 12);
-    uint16_t want[400];
-    uint32_t pos = h[4] + ((h[3] + 31) & ~31u), at, wrong = 0, sum = 0, last = 0, tail;
-    int n = 0, i, total = h[6] + h[7] + h[8] + h[9];
+    uint32_t pos, wrong = 0, bytes = 0, tail = 0, big = 0, k;
+    int n = 0, i, total;
     uint64_t t;
+    file_t f = fs_open(file, O_RDONLY);
+    fs_read(f, head, sizeof head);
+    total = h[6] + h[7] + h[8] + h[9];
     for (i = 0; i < total; i++)
         if (i < (int)h[6] || i >= total - (int)h[9])
             want[n++] = ids[i];
     t = timer_us_gettime64();
     dc_snd_level_begin(want, n);
     printf("[sonido] dc_snd_level_begin: %lu us\n", (unsigned long)(timer_us_gettime64() - t));
-    /* las muestras estan en dos tramos: nuevas al principio, compartidas al final */
-    for (i = 0, tail = 0; i < n; i++)
-        if (i >= (int)h[6])
-            tail += (dir(want[i])->size + 31) & ~31u;
-    data = NULL;
+    /* dos tramos: nuevas al principio, compartidas al final */
+    for (i = h[6]; i < n; i++)
+        tail += (dir(want[i])->size + 31) & ~31u;
+    pos = h[4] + ((h[3] + 31) & ~31u);
     for (i = 0; i < n; i++) {
-        uint32_t size = (dir(want[i])->size + 31) & ~31u;
-        if (i == 0 || i == (int)h[6]) {
-            file_t f = fs_open(file, O_RDONLY);
-            uint32_t len = 0;
-            int k;
-            last = i ? fs_total(f) - tail : pos;
-            fs_close(f);
-            for (k = i; k < (i ? n : (int)h[6]); k++)
-                len += (dir(want[k])->size + 31) & ~31u;
-            free(data);
-            data = read_all(file, last, len);
-            at = 0;
+        uint32_t size = dir(want[i])->size;
+        if (i == (int)h[6])
+            pos = fs_total(f) - tail;
+        if (size > sizeof g_smp) {
+            CHECK(0, "muestra %d de %lu bytes", want[i], size);
+            break;
         }
+        fs_seek(f, pos, SEEK_SET);
+        wrong += fs_read(f, g_smp, size) != (ssize_t)size;
+        sum[i] = sum_of(g_smp, size);
         if (dc_snd_need(want[i]))
-            dc_snd_put(want[i], data + at, dir(want[i])->size);
-        spu_memread(g_spu, dc_snd_addr(want[i]), size < sizeof g_spu ? size : sizeof g_spu);
-        wrong += !dc_snd_addr(want[i]) || memcmp(g_spu, data + at, size < sizeof g_spu ? size : sizeof g_spu);
-        at += size;
-        sum += size;
+            dc_snd_put(want[i], g_smp, size);
+        pos += (size + 31) & ~31u;
+        bytes += size;
     }
-    CHECK(!wrong && !dc_snd_stats.nofit, "%s: %d muestras, %lu KB; %lu distintas del disco, %lu sin sitio", file, n,
-          sum / 1024, wrong, dc_snd_stats.nofit);
-    free(data);
-    free(head);
+    fs_close(f);
+    for (i = 0; i < n; i++) {
+        uint32_t size = dir(want[i])->size, at = dc_snd_addr(want[i]);
+        if (at)
+            spu_memread(g_smp, at, (size + 3) & ~3u);
+        wrong += !at || sum_of(g_smp, size) != sum[i];
+        for (k = i + 1; k < (uint32_t)n; k++) /* mismas sumas en todas: datos de mentira */
+            big += sum[k] == sum[i];
+    }
+    CHECK(!wrong && !dc_snd_stats.nofit && big < 20, "%s: %d muestras, %lu KB; %lu distintas del disco, %lu iguales entre si, %lu sin sitio",
+          file, n, bytes / 1024, wrong, big, dc_snd_stats.nofit);
 }
 
 static void load_song(int song, void **seq)
@@ -261,7 +195,7 @@ static void test(void *arg)
     static uint32_t hooks[8] = { (uint32_t)h_none, (uint32_t)h_none, (uint32_t)h_register, (uint32_t)h_remove,
                                  (uint32_t)h_none, (uint32_t)h_trans, (uint32_t)h_malloc, (uint32_t)free };
     static const uint32_t file_at[3] = { 0x176fc0, 0x179560, 0x17c7e0 }; /* pool, proj, sdir en CART.TXT */
-    static const uint32_t raw[3] = { 63772, 64828, 18708 };
+    static const uint32_t raw[3] = { 63772, 64828, 18708 }, packed[3] = { 9613, 12916, 7310 };
     static struct { uint32_t frame; int smp; } first[KEYS];
     uint8_t *file[3];
     uint32_t fx, seq, st, len, t0, s, pos, i;
@@ -270,7 +204,7 @@ static void test(void *arg)
     void *arr;
     (void)arg;
     for (i = 0; i < 3; i++) {
-        const uint8_t *src = section(file_at[i], &len);
+        const uint8_t *src = dc_cart(file_at[i], len = packed[i]);
         unsigned long n = raw[i];
         file[i] = memalign(32, n);
         CHECK(src && dcz_uncompress(file[i], &n, src, len) == 0 && n == raw[i], "archivo de sonido %lu", i);
@@ -287,9 +221,9 @@ static void test(void *arg)
 
     /* 1. un efecto comun: suena, avanza a su velocidad y se apaga solo */
     g_nkeys = 0;
-    fx = sndFXStartEx(562, 0xff, 0xff, 0);
+    fx = sndFXStartEx(762, 0xff, 0xff, 0);
     wait_ms(150);
-    CHECK(fx != ~0u && g_nkeys == 1, "efecto 562: %d arranque(s), muestra %d", g_nkeys, g_keys[0].smp);
+    CHECK(fx != ~0u && g_nkeys == 1 && g_keys[0].smp == 562, "efecto 762: %d arranque(s), muestra %d", g_nkeys, g_keys[0].smp);
     v = voice_of(g_keys[0].smp, &ch, &hz);
     if (v >= 0)
         check_rate("efecto", ch, hz, 0, dir(g_keys[0].smp)->count);
@@ -298,7 +232,7 @@ static void test(void *arg)
 
     /* 2. bucle: sigue dentro del bucle despues de dar la vuelta y se apaga al soltarlo */
     g_nkeys = 0;
-    fx = sndFXStartEx(241, 0xff, 0xff, 0);
+    fx = sndFXStartEx(316, 0xff, 0xff, 0);
     wait_ms(150);
     v = voice_of(241, &ch, &hz);
     CHECK(v >= 0, "efecto con bucle 241: voz %d", v);
@@ -307,7 +241,7 @@ static void test(void *arg)
         check_rate("bucle", ch, hz, dir(241)->loop, dir(241)->end);
         for (i = 0; i < 90; i++) { /* 9 s */
             wait_ms(100);
-            p = play_pos(ch);
+            p = dc_snd_play_pos(ch);
             turns += p < low;
             low = p;
         }
@@ -333,6 +267,7 @@ static void test(void *arg)
         wait_ms(100);
         g_hog = pass ? 100 : 0;
         g_nkeys = 0;
+        last_rnd = 1; /* hay macros con esperas y afinacion al azar */
         dc_snd_stats.us = 0;
         frames = dc_snd_stats.frames;
         t0 = timer_ms_gettime64();
@@ -345,8 +280,9 @@ static void test(void *arg)
         CHECK(labs((long)(frames * 192 * 1000ull / 22047) - (long)t0) < 150, "cancion, pasada %d: %lu tramos en %lu ms, %d notas, %lu mudas, %lu us por cada 1/60 s",
               pass, frames, t0, g_nkeys, dc_snd_stats.missing - miss, us * 1000 / t0 / 60);
         CHECK(dc_snd_stats.missing == miss && g_nkeys > 8 && dc_snd_stats.resyncs < 2, "sin notas mudas, resincronizaciones %lu", dc_snd_stats.resyncs);
+        qsort(g_keys, g_nkeys, sizeof g_keys[0], by_frame); /* las de un acorde salen por numero de voz */
         for (i = 0; pass && i < (uint32_t)(g_nkeys < nfirst ? g_nkeys : nfirst); i++)
-            same += g_keys[i].smp == first[i].smp && labs((long)(g_keys[i].frame - g_keys[0].frame - first[i].frame + first[0].frame)) <= 0;
+            same += g_keys[i].smp == first[i].smp && g_keys[i].frame - g_keys[0].frame == first[i].frame - first[0].frame;
         if (pass)
             CHECK(same == (int)i, "a tirones: %d de %lu notas en el mismo tramo", same, i);
         memcpy(first, g_keys, sizeof first);
@@ -369,26 +305,31 @@ static void test(void *arg)
             else if (vd[2 + i * 2] > 100000 && vd[2 + i * 2] < 140000 && b < 0)
                 b = i;
         }
-        g_slow = 300; /* disco ocupado */
+        static DcRead load[16]; /* disco ocupado con una precarga de 1 MB */
+        for (i = 0; i < 16; i++) {
+            load[i] = (DcRead){ .file = "L05.PAK", .off = i * 65536, .len = 65536, .dst = g_smp };
+            dc_read_async(&load[i]);
+        }
         st = sndStreamAlloc(a, 0x2af8, 0x80, 0x7f, 0x40, 0, 0, 0);
         fx = sndStreamAlloc(b, 0x2af8, 0x80, 0x7f, 0x40, 0, 0, 0);
         CHECK(st != ~0u && fx != ~0u && sndStreamAlloc(a, 0, 0x80, 0, 0, 0, 0, 0) == ~0u, "voces %d y %d, y no una tercera", a, b);
         while (voice_of(0x4001, &ch, &hz) < 0 && ++n < 200)
             wait_ms(16);
         t0 = timer_ms_gettime64();
+        wait_ms(100); /* la clave se calcula LEAD tramos antes de sonar */
         check_rate("voz", ch, hz, 0, 8192);
         while (sndStreamCheck(fx) && (ms = timer_ms_gettime64() - t0) < 20000) {
-            uint32_t p = play_pos(ch), want, half;
+            uint32_t want, half;
+            int32_t lag;
             wait_ms(50);
             ms = timer_ms_gettime64() - t0;
             if (!sndStreamCheck(fx) || ms * 11 + 9000 > vd[2 + b * 2])
                 continue;
-            p = play_pos(ch);
-            want = (timer_ms_gettime64() - t0) * hz / 1000; /* mas lo que tardo en llegar la clave, < 100 ms */
-            late += ((p - want) & 8191) > 2200 && ((p - want) & 8191) < 7000;
+            want = (timer_ms_gettime64() - t0) * hz / 1000;
+            lag = (want - dc_snd_play_pos(ch)) & 8191; /* suena algo despues de t0: LEAD tramos mas el sondeo */
+            late += lag > 2000;
             /* la mitad que suena tiene que ser la del disco */
-            want += (p - want) & 8191;
-            half = want / 4096;
+            half = (want - lag) / 4096;
             {
                 DcRead r = { .file = "VOICE.BIN", .off = vd[1 + b * 2] + half * 2048, .len = 2048, .dst = g_file, .urgent = 1 };
                 spu_memread(g_spu, 32 + 4096 + (half & 1) * 2048, 2048);
@@ -402,7 +343,7 @@ static void test(void *arg)
               b, probes, late, wrong, dc_snd_stats.starved);
         CHECK(labs((long)ms - (long)(vd[2 + b * 2] / 11)) < 250, "voz %d: termina a los %lu ms, dura %lu", b, ms, vd[2 + b * 2] / 11);
         CHECK(!sndStreamCheck(st), "la otra tambien termino");
-        g_slow = 0;
+        CHECK(load[0].done == 1 && load[15].done == 1, "la precarga termino");
     }
 
     /* 6. parar todo */
@@ -426,9 +367,7 @@ void dc_sndtest(void)
 {
     static uint8_t th[2][0x1b0] __attribute__((aligned(8)));
     static uint8_t st[2][0x4000] __attribute__((aligned(8)));
-    g_bundle[0] = read_all("/cd/COMMON.BIN", 0, 0);
-    g_bundle[1] = read_all("/cd/MENU.BIN", 0, 0);
-    thd_create(1, reader, NULL);
+    CHECK(dc_data_init(), "dc_data_init");
     osCreateThread(th[0], 1, test, NULL, st[0] + 0x4000, 10);
     osCreateThread(th[1], 2, video, th[0], st[1] + 0x4000, 0x75);
     osStartThread(th[1]);
