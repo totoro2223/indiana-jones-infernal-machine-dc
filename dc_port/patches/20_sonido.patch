@@ -1,6 +1,6 @@
 --- a/overlay/ui/attract_ctx_queue.c
 +++ b/overlay/ui/attract_ctx_queue.c
-@@ -60,12 +60,18 @@
+@@ -60,12 +60,17 @@
  extern s32 sndSeqStop();
  extern s32 osSendMesg();
  extern void sndPopGroup(void);
@@ -8,7 +8,6 @@
 +extern void dc_snd_ctx(int);
 +extern void *dc_snd_song_load(int, int);
 +extern void dc_snd_song_unload(int);
-+extern void dc_snd_wait(void);
  
  Rs3dLoAttractCtx *audio_music_ctx_init(void)
  {
@@ -19,7 +18,7 @@
    mem_fill_byte_fast(ctx->byte_fast_u8, 0xFF, 0x22C);
    ctx->sound_pool = (u32)res_load_by_name(&g_audio_sound_pool_path);
    ctx->sound_sdir = (u32)res_load_by_name(&g_audio_sound_sdir_path);
-@@ -137,7 +143,7 @@
+@@ -137,7 +142,7 @@
              continue;
          }
          sprintf(name_buf, &g_audio_seq_path_fmt, key);
@@ -28,11 +27,10 @@
          audio_seq_group_push(qctx, key);
          cfg.vol_target = extra;
          found = -1;
-@@ -164,11 +170,13 @@
+@@ -164,11 +169,12 @@
    _streamWaitAllIdle();
    sndSilence();
    do {
-+    dc_snd_wait();
      poll_result = sndIsIdle();
    } while (poll_result == 0);
    streamExit();
@@ -42,7 +40,7 @@
  }
  
  /* --- member 3: audio_master_volumes_apply --- */
-@@ -193,7 +201,7 @@
+@@ -193,7 +199,7 @@
    u8 path_buf[64];
  
    fmt_snprintf(path_buf, &g_audio_seq_path_fmt, slotIndexValue);
@@ -51,7 +49,7 @@
    audio_seq_group_push(ctx, slotIndexValue);
  }
  
-@@ -224,6 +232,7 @@
+@@ -224,6 +230,7 @@
      {
        heap_free(F5_PTR_LOAD(targetSlotPtrPtr, void));
        F5_PTR_SET(slots[slot_idx], void, 0);

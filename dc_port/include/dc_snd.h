@@ -13,9 +13,6 @@ void *dc_snd_song_load(int song, int wait); /* secuencia en el heap del juego; w
 void dc_snd_song_unload(int song);         /* -1 = todas */
 void dc_snd_wait(void);                    /* duerme el hilo del juego hasta el proximo vblank */
 
-/* Lo pone quien lee el disco: volver a entregar (dc_snd_level_begin + put) las muestras del nivel actual. */
-void dc_data_refeed(void);
-
 typedef struct {
     uint32_t frames, resyncs; /* tramos de 192 muestras; veces que se perdio el reloj */
     uint32_t writes, keyons;

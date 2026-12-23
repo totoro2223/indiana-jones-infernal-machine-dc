@@ -937,8 +937,6 @@ void dc_snd_song_unload(int song)
     }
 }
 
-__attribute__((weak)) void dc_data_refeed(void) {}
-
 void dc_snd_ctx(int world)
 {
     g_world = world;
@@ -946,7 +944,7 @@ void dc_snd_ctx(int world)
         if (g_lost)
             dc_data_refeed();
     } else {
-        const uint8_t *data = dc_data_table(7, NULL); /* de MENU.BIN: siempre en RAM */
+        const uint8_t *data = dc_data_table(10, NULL); /* de MENU.BIN: siempre en RAM */
         int n, i;
         const uint16_t *ids = group(MENU, &n);
         if (!data)

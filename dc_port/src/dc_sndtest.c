@@ -109,6 +109,8 @@ void dc_read_async(DcRead *r)
     mutex_unlock(&g_lock);
 }
 
+void dc_data_refeed(void) {}
+
 /* --- Entorno del juego ---------------------------------------------------------------------------- */
 void *dc_sndtest_alloc(uint32_t size, uint16_t flags) { (void)flags; return memalign(32, size); }
 static void *h_malloc(uint32_t size, uint32_t flags) { (void)flags; return memalign(32, size); }

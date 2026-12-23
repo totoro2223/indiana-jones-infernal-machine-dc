@@ -1,0 +1,18 @@
+--- a/musyx/runtime/snd_synthapi.c
++++ b/musyx/runtime/snd_synthapi.c
+@@ -283,6 +283,7 @@
+ 
+ /* --- member 11: sndIsIdle --- */
+ /* musyx: snd_synthapi.c (sndIsIdle) */
++extern void dc_spin(void);
+ s32 sndIsIdle(void) {
+     s32 i;
+     u8 res = 0;
+@@ -297,6 +298,7 @@
+         }
+         synthIdleWaitActive = 0;
+     }
++    if (res != 0) dc_spin(); /* DC: quien pregunta suele esperar en bucle */
+     return res == 0;
+ }
+ 

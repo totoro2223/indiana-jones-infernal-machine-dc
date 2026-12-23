@@ -1,0 +1,112 @@
+--- a/main/gfx/dl_renderer.c
++++ b/main/gfx/dl_renderer.c
+@@ -227,7 +227,7 @@
+ extern s32 render_state_cmd_operand_a;
+ extern s32 render_state_cmd_operand_b;
+ extern u32 g_vi_frame_delta_ticks;
+-extern s32 g_dl_tex_coord_scale;
++extern f32 g_dl_tex_coord_scale;
+ extern void xform_rec_vec3_transform();
+ extern u8 g_dl_othermode_sel_flag;
+ 
+@@ -298,6 +298,12 @@
+     if (c == 0) {
+         coldtbl_reclaim_one();
+         c = F5_PTR(DisplayListChunk, dl_arena_freelist_pp);
++    }
++    if (c == 0) { /* la N64 escribia en la direccion 0 */
++        static u32 spare[66];
++        spare[0] = 0;
++        c = (DisplayListChunk *)spare;
++        dl_arena_freelist_pp = (F5Ptr32)(u32)spare;
+     }
+     dl_arena_freelist_pp = F5_PTR(DisplayListChunk, dl_arena_freelist_pp)->next;
+     if (dl_arena_freelist_pp != (F5Ptr32)0) {
+@@ -2442,7 +2448,7 @@
+     }
+ 
+     {
+-        pDlCursor[1].words.dl_cmd_word_u32 = tri_idx.w;
++        pDlCursor[1].words.dl_cmd_word_u32 = __builtin_bswap32(tri_idx.w);
+         pDlCursor[0].words.vertex_slots_word_u32 = (((vtx_slots[0] * 0x28) + 0x600) << 16) | ((vtx_slots[1] * 0x28) + 0x600);
+         {
+             u32 w3_hi = ((vtx_slots[2] * 0x28) + 0x600) << 16;
+@@ -2494,6 +2500,7 @@
+                             }
+                         }
+                         dst[3] = (s8) (slot * 8);
++                        *(u32 *)dst = __builtin_bswap32(*(u32 *)dst);
+                     } else if (pGeom->render_flags & 0x80) {
+                         s32 off = nidx * 2;
+                         s8 *src = F5_PTR(s8, ((*(u16 *)&((u8 *)pNormIdx)[off]) * 3) + pGeom->norms);
+@@ -2502,6 +2509,7 @@
+                         dst[1] = clamp_n8(&src[1]);
+                         dst[2] = clamp_n8(&src[2]);
+                         dst[3] = (s8) (slot * 8);
++                        *(u32 *)dst = __builtin_bswap32(*(u32 *)dst);
+                     } else {
+                         s32 off = nidx * 2;
+                         u16 *src = F5_PTR(u16, ((*(u16 *)&((u8 *)pNormIdx)[off]) * 8) + pGeom->norms);
+@@ -2511,6 +2519,7 @@
+                         dst[1] = clamp_n16(src[1]);
+                         dst[2] = clamp_n16(src[2]);
+                         dst[3] = (s8) (slot * 8);
++                        *(u32 *)dst = __builtin_bswap32(*(u32 *)dst);
+                     }
+                 }
+             } else if (inst->flags & 0x2000) {
+@@ -2560,10 +2569,10 @@
+             }
+         } else {
+             u32 *src = (u32 *) pVertColorData;
+-            col32[0] = src[0] | 0xFF;
++            col32[0] = src[0] | 0xFF000000U;
+             if (per_vtx_col != 0) {
+                 for (i = 1; i < n_verts; i++) {
+-                    col32[i] = src[i] | 0xFF;
++                    col32[i] = src[i] | 0xFF000000U;
+                 }
+             } else if (flags0 & 0x20) {
+                 for (i = 1; i < n_verts; i++) {
+@@ -4033,6 +4042,10 @@
+             if (!(prim->flags & 0x100)) {
+                 s32 slot = prim->mat_idx;
+                 StampLink *link;
++                /* mallas con mas primitivas que sitio en la cubeta (ver matched_compat del pc_port) */
++                if (g_dl_emit_stat_count != 0 &&
++                    (u32)cursor >= emit_base_statics_ptr_w + g_dl_emit_stat_count * 8u)
++                    return;
+                 u8 *sb_tags;
+                 if (((TexMatEntryStampBucketWriter *)texmat_table)[slot].flags & 1) {
+                     slot = ((TexMatEntryStampBucketWriter *)texmat_table)[slot].mat_id + 1;
+@@ -6230,7 +6243,7 @@
+ 
+ s32 coldtbl_init_caller(s16 widthWord, s16 heightWord, s16 heightExtraAWord, s16 heightExtraBWord, s32 extraWord, ArenaNode *pArenaNodes, u32 arenaBytes, s32 *pStreamPairArr, s32 texelBaseWord, s32 palDeltaBytes, s32 fbBaseWord, s32 fbOffsetWord, u32 flagsWord, u16 texMatCountWord, u16 texChanIdWord, u16 texHashBytes, u16 emitStatCountWord, u16 xformCountWord, s32 initArgWord)
+ {
+-  TexRelayArg relay;
++  TexRelayArg relay = {0};
+   u32 i;
+   ArenaNode *cur;
+   ArenaNode *prev;
+@@ -6654,7 +6667,7 @@
+ }
+ 
+ /* --- member 71: logo_float_table_fill --- */
+-void logo_float_table_fill(f32 *floatTablePtr, s32 roleValue) {
++void logo_float_table_fill(f32 *floatTablePtr, f32 roleValue) {
+     g_dl_tex_coord_scale = roleValue;
+     g_dl_rsp_param_vec3_s16[0] = (s16) (s32) (floatTablePtr[0] * 256.0f);
+     g_dl_rsp_param_vec3_s16[1] = (s16) (s32) (floatTablePtr[1] * 256.0f);
+--- a/overlay/ui/hud_value_health_render.c
++++ b/overlay/ui/hud_value_health_render.c
+@@ -1221,6 +1221,10 @@
+     u16 idx = rec->entry_idx;
+     u32 base;
+     u32 offset;
++    /* Dreamcast: los texeles ya estan en VRAM (TEX.BIN); basta con decir cual es. */
++    ((u32 *)dst)[0] = 0x58544A49;
++    ((u32 *)dst)[1] = idx | (~(u32)idx << 16);
++    return;
+     drive_ring_post_read(0, ctx->idx_handle, idx << 2, 4, ((u32 *)&ctx->read_offset));
+     base = ((u32)ctx->read_offset);
+     offset = base + 8;
