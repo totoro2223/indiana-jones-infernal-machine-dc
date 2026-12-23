@@ -1,0 +1,35 @@
+/* Datos del disco (dc_data.c) y lo que piden a cambio el renderizador y el sonido.
+ * Formatos: docstring de tools/make_disc.py. Un solo hilo de KOS (el lector) toca el disco. */
+#ifndef DC_DATA_H
+#define DC_DATA_H
+#include <stdint.h>
+
+/* --- dc_data.c ------------------------------------------------------------------ */
+int dc_data_init(void); /* lee COMMON.BIN; 0 = sin disco o datos incorrectos */
+/* Bytes [off, off+len) de CART.BIN en RAM, o NULL si ese tramo no esta residente. */
+const uint8_t *dc_cart(uint32_t off, uint32_t len);
+/* Tablas .DIR: 0 TEX, 1 SAMP, 2 VOICE, 3 SAMP.LVL, 4 muestras comunes, 5 SONGS (como en COMMON.BIN). */
+const uint8_t *dc_data_table(int n, uint32_t *size);
+
+/* Lectura en segundo plano. Sectores enteros por dentro; off y len pueden ser cualquiera.
+ * Las de prioridad alta (voz, cancion) pasan por delante de la precarga. dst alineado a 32. */
+typedef struct DcRead {
+    const char *file; /* "VOICE.BIN" */
+    uint32_t off, len;
+    void *dst;
+    int urgent;
+    volatile int done; /* 0 pendiente, 1 bien, -1 error; lo escribe el lector */
+    struct DcRead *next;
+} DcRead;
+void dc_read_async(DcRead *r);
+
+/* --- dc_tex.c: texturas de nivel en VRAM (ids de TEX.DIR) ------------------------- */
+void dc_tex_level_begin(const uint16_t *ids, int n); /* suelta de VRAM lo que no este en ids */
+int dc_tex_need(int id);                             /* 1 si falta subirla */
+void dc_tex_put(int id, const void *data, uint32_t size);
+
+/* --- dc_snd.c: muestras de efectos en la RAM del AICA (ids de SAMP.DIR) ------------ */
+void dc_snd_level_begin(const uint16_t *ids, int n); /* conserva las comunes (tabla 4) */
+int dc_snd_need(int id);
+void dc_snd_put(int id, const void *data, uint32_t size);
+#endif
