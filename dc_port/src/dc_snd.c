@@ -713,6 +713,38 @@ void streamExit(void)
 static struct { uint32_t w[6]; } g_vbl_mq, g_song_mq;
 static uint32_t g_vbl_msg, g_song_msg;
 
+#ifdef DC_SND_LOG
+/* Cada 2 s: canales que avanzan de verdad en el AICA, muestras en su RAM, canciones, voces y faltas. */
+static void report(void)
+{
+    static uint64_t next;
+    uint32_t p[32], on = 0, moving = 0, level = 0, song = 0, v;
+    if (timer_ms_gettime64() < next)
+        return;
+    next = timer_ms_gettime64() + 2000;
+    for (v = 0; v < 32; v++)
+        if (g_ch[v].on)
+            p[v] = dc_snd_play_pos(channel(v));
+    thd_sleep(5);
+    for (v = 0; v < 32; v++)
+        if (g_ch[v].on) {
+            on++;
+            moving += p[v] != dc_snd_play_pos(channel(v));
+        }
+    for (v = 0; v < (uint32_t)g_ndir; v++) {
+        level += g_smp[v].loaded && (g_smp[v].level || g_smp[v].common);
+        song += g_smp[v].loaded && g_smp[v].songs;
+    }
+    printf("[snd] %lu ms: voces %lu, avanzan %lu; muestras nivel %lu cancion %lu; canciones", (unsigned long)timer_ms_gettime64(), on, moving, level, song);
+    for (v = 0; v <= NSONG; v++)
+        if (g_song_on[v])
+            printf(" %lu", v);
+    printf("; habladas %d; notas %lu, mudas %lu, sin sitio %lu, tarde %lu, resinc %lu, us/cuadro %lu\n", (g_st[0].state != FREE) + (g_st[1].state != FREE),
+           dc_snd_stats.keyons, dc_snd_stats.missing, dc_snd_stats.nofit, dc_snd_stats.starved, dc_snd_stats.resyncs, dc_snd_stats.us / 120);
+    dc_snd_stats.us = 0;
+}
+#endif
+
 static void *writer(void *arg)
 {
     int s;
@@ -725,6 +757,9 @@ static void *writer(void *arg)
                 st_feed(s);
             mutex_unlock(&g_st_lock);
         }
+#ifdef DC_SND_LOG
+        report();
+#endif
         thd_sleep(5);
     }
     return NULL;

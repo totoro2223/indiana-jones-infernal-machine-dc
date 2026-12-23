@@ -62,6 +62,11 @@ if(DC_SND_TEST)
   set_source_files_properties(src/dc_snd.c PROPERTIES COMPILE_DEFINITIONS heap_alloc=dc_sndtest_alloc) # sin el heap del juego
 endif()
 
+option(DC_SND_LOG "El sonido cuenta por el puerto serie que tiene en marcha" OFF)
+if(DC_SND_LOG)
+  target_compile_definitions(base PRIVATE DC_SND_LOG=1)
+endif()
+
 # --- Datos del juego y alias de nombres -------------------------------------------
 # Los punteros a funcion de los datos necesitan saber que funciones existen: van despues de compilar.
 set(IJIM_ROM ${REPO}/../rom/ijim_usa.z64 CACHE FILEPATH "ROM USA .z64 del usuario; vacio = datos a cero")

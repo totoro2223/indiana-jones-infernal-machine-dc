@@ -6,7 +6,7 @@ COMMON.BIN  lo que queda siempre en RAM: se lee entero al arrancar
 MENU.BIN    fondos y modelos de menu; se lee por tramos, segun la cabecera
 Lnn.PAK     un nivel completo. Primero lo que no comparte con el nivel anterior: al avanzar en
             orden basta leer el principio, de un tiron; al cargar una partida se lee todo
-SONGS.BIN   por cancion, su secuencia y sus muestras seguidas
+SONGS.BIN   por cancion, su secuencia (ya descomprimida) y sus muestras seguidas
 VOICE.BIN   voces, en streaming
 
 COMMON y MENU: 'IJCM', cantidad y por tramo 3 x u32: posicion en CART.BIN (o 0x80000000 | n: 0 = TEX.DIR,
@@ -21,6 +21,7 @@ bytes en total. Todo en little-endian y alineado a 32; cada paquete empieza en s
 import os
 import struct
 import sys
+import zlib
 
 import convert_ui
 import n64fs
@@ -43,10 +44,11 @@ class Source:
         self.dirs = [get(n) for n in ('TEX.DIR', 'SAMP.DIR', 'VOICE.DIR', 'SAMP.LVL')]
         self.ui, self.uidir = get('UI.BIN'), get('UI.DIR')
         self.ui_resident = struct.unpack_from('<I', self.uidir, 12)[0]
-        self.files = {}
+        self.files, self.sizes = {}, {}
         for line in get('CART.TXT').decode().splitlines()[1:]:
-            name, off, _, stored = line.split()
+            name, off, size, stored = line.split()
             self.files[name] = int(off, 16), int(stored)
+            self.sizes[name] = int(size)
         lvl = self.dirs[3]
         groups = [struct.unpack_from('<HH', lvl, i * 4) for i in range(158)]
         ids = [list(struct.unpack_from(f'<{n}H', lvl, 158 * 4 + first * 2)) for first, n in groups]
@@ -60,6 +62,10 @@ class Source:
     def file(self, name):
         off, size = self.files[name]
         return self.cart[off:off + size]
+
+    def song(self, name):
+        data = self.file(name)
+        return data if len(data) == self.sizes[name] else zlib.decompress(data)
 
     def texture(self, i):
         off, size = struct.unpack_from('<II', self.dirs[0], 16 + i * 32)
@@ -135,7 +141,7 @@ def make_songs(src):
     out, index = [], b''
     pos = 0
     for n in range(SONGS):
-        seq = src.file(names[n]) if n in names else b''
+        seq = src.song(names[n]) if n in names else b''
         data = pad(seq, 32) + b''.join(src.sample(i) for i in src.snd_song[n] if i not in src.snd_common)
         index += struct.pack('<4I', src.files[names[n]][0] if n in names else 0, pos, len(seq), len(data))
         out.append(pad(data, SECTOR))
@@ -210,7 +216,9 @@ def check(src, out):
         assert off % SECTOR == 0
         if seq:
             covered.add(where[cart])
-            assert songs[off:off + seq] == src.file(where[cart])
+            name = where[cart]
+            assert seq == src.sizes[name] and songs[off:off + seq] == src.song(name)
+            assert struct.unpack_from('<5I', songs, off) == struct.unpack_from('>5I', src.rom.read(name)), name
         pos = off + (seq + 31 & ~31)
         for i in src.snd_song[n]:
             if i not in src.snd_common:

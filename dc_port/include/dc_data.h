@@ -15,7 +15,7 @@ const uint8_t *dc_data_table(int n, uint32_t *size);
 
 /* Las tablas 4 y 7 solo viven hasta dc_data_start: hay que pasarlas antes al AICA y a VRAM. */
 void dc_data_start(void);
-/* Trae el nivel o la cancion que contiene ese punto de CART.BIN, sin bloquear: insistir hasta que
+/* Trae el nivel que contiene ese punto de CART.BIN, sin bloquear: insistir hasta que
  * dc_cart lo tenga. 0 = no va en el disco tal cual (texeles, muestras y voces). */
 int dc_data_want(uint32_t off);
 void dc_data_refeed(void);       /* el sonido solto las muestras del nivel: entregarlas otra vez */

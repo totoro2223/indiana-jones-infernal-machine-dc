@@ -254,6 +254,38 @@ static void test(void *arg)
         CHECK(voice_of(241, &ch, &hz) < 0, "bucle: soltado");
     }
 
+    /* las 139 canciones: ninguna se atasca ni pide muestras que no estan */
+    {
+        extern uint8_t g_audio_seq_group_map[139][2]; /* cancion, grupo */
+        uint32_t miss = dc_snd_stats.missing, silent = 0, slow = 0, bad = 0;
+        for (i = 0; i < 139; i++) {
+            int song = g_audio_seq_group_map[i][0], group = g_audio_seq_group_map[i][1];
+            uint32_t us;
+            arr = dc_snd_song_load(song, 0);
+            if (!arr)
+                continue;
+            sndPushGroup(file[1], group, 0x40000000, file[2], file[0]);
+            g_nkeys = 0;
+            dc_snd_stats.us = 0;
+            seq = sndSeqPlayEx(group, song, arr, NULL, 0);
+            wait_ms(400);
+            us = dc_snd_stats.us;
+            if (seq == ~0u || !g_nkeys || us > 60000)
+                printf("DIAG cancion %d grupo %d: seq %lx, %d notas, %lu us\n", song, group, seq, g_nkeys, us);
+            bad += seq == ~0u;
+            silent += !g_nkeys;
+            slow += us > 60000;
+            sndSeqStop(seq);
+            sndSilence();
+            wait_ms(50);
+            sndPopGroup();
+            free(arr);
+            dc_snd_song_unload(song);
+        }
+        CHECK(!bad && !slow && dc_snd_stats.missing == miss && !dc_snd_stats.nofit, "139 canciones: %lu no arrancan, %lu atascadas, %lu notas mudas, %lu sin notas en 0,4 s",
+              bad, slow, dc_snd_stats.missing - miss, silent);
+    }
+
     /* 3. el nivel mas justo con su cancion mayor */
     level("/cd/L11.PAK");
     load_song(113, &arr);
