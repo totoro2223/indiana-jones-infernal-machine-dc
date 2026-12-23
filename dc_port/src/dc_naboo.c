@@ -1249,7 +1249,7 @@ void dc_gfx_init(void)
 }
 
 volatile uint32_t dc_gfx_frames;
-void dc_gfx_submit(uint32_t dl)
+static void render(uint32_t dl)
 {
     uint64_t a, b;
     int i;
@@ -1293,6 +1293,27 @@ void dc_gfx_submit(uint32_t dl)
                dc_gfx_frames, s->cmds, s->tris, s->dropped, s->tex_missing, s->tex_uploads, s->unhandled, dc_gfx_unhandled[0],
                s->us_walk, s->us_wait, (unsigned long)pvr_mem_available() / 1024);
     }
+}
+
+/* El hilo del juego que lanza las tareas del RSP tiene 1 KB de pila, y debajo el contexto de otro
+ * hilo: se dibuja en una pila propia. */
+extern void dc_switch(uint32_t *save_sp, uint32_t new_sp);
+static uint32_t g_dl, g_caller_sp, g_own_sp;
+static void on_own_stack(void)
+{
+    render(g_dl);
+    dc_switch(&g_own_sp, g_caller_sp);
+}
+
+void dc_gfx_submit(uint32_t dl)
+{
+    static uint32_t stack[2048] __attribute__((aligned(32)));
+    uint32_t *f = &stack[2048] - 16; /* marco de dc_switch.S, alineado a 8 */
+    memset(f, 0, 16 * 4);
+    f[4] = 0x00040000u; /* FPSCR del juego */
+    f[7] = (uint32_t)on_own_stack;
+    g_dl = dl;
+    dc_switch(&g_caller_sp, (uint32_t)f);
 }
 
 void dc_gfx_snapshot(uint16_t *dst, int w, int h)
