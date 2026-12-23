@@ -735,7 +735,7 @@ static void report(void)
         level += g_smp[v].loaded && (g_smp[v].level || g_smp[v].common);
         song += g_smp[v].loaded && g_smp[v].songs;
     }
-    printf("[snd] %lu ms: voces %lu, avanzan %lu; muestras nivel %lu cancion %lu; canciones", (unsigned long)timer_ms_gettime64(), on, moving, level, song);
+    printf("[snd] %lu ms: voces %lu de %d, avanzan %lu; muestras nivel %lu cancion %lu; canciones", (unsigned long)timer_ms_gettime64(), on, g_nvoices, moving, level, song);
     for (v = 0; v <= NSONG; v++)
         if (g_song_on[v])
             printf(" %lu", v);
@@ -1054,4 +1054,5 @@ int dc_snd_probe(int v, uint32_t *smp, uint32_t *pos, float *hz)
     return g_ch[v].on ? channel(v) : -1;
 }
 uint32_t dc_snd_addr(int id) { return g_smp[id].loaded ? g_smp[id].addr : 0; }
+int dc_snd_lost(void) { return g_lost; }
 #endif

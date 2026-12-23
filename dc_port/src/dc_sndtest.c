@@ -35,7 +35,8 @@ static int g_bad;
 #define CHECK(c, ...) do { int ok_ = (c); printf("[sonido] %s ", ok_ ? "bien " : "FALLO"); printf(__VA_ARGS__); printf("\n"); g_bad += !ok_; } while (0)
 
 /* --- Entorno del juego ---------------------------------------------------------------------------- */
-void *dc_sndtest_alloc(uint32_t size, uint16_t flags) { (void)flags; return memalign(32, size); }
+static void *g_seq_buf; /* sitio fijo para las secuencias: con la arena reservada quedan pocos KB */
+void *dc_sndtest_alloc(uint32_t size, uint16_t flags) { (void)flags; return g_seq_buf ? g_seq_buf : memalign(32, size); }
 static void *h_malloc(uint32_t size, uint32_t flags) { (void)flags; return memalign(32, size); }
 static uint32_t h_trans(uint32_t a) { return a; }
 static void (*volatile g_update)(void);
@@ -258,12 +259,16 @@ static void test(void *arg)
     {
         extern uint8_t g_audio_seq_group_map[139][2]; /* cancion, grupo */
         uint32_t miss = dc_snd_stats.missing, silent = 0, slow = 0, bad = 0;
+        g_seq_buf = (void *)dc_data_table(7, &len); /* interfaz: aqui no se usa */
         for (i = 0; i < 139; i++) {
+            const uint32_t *d = (const uint32_t *)dc_data_table(5, NULL) + i * 4;
             int song = g_audio_seq_group_map[i][0], group = g_audio_seq_group_map[i][1];
             uint32_t us;
-            arr = dc_snd_song_load(song, 0);
-            if (!arr)
+            arr = d[2] <= len ? dc_snd_song_load(song, 0) : NULL;
+            if (!arr) {
+                bad++;
                 continue;
+            }
             sndPushGroup(file[1], group, 0x40000000, file[2], file[0]);
             g_nkeys = 0;
             dc_snd_stats.us = 0;
@@ -279,9 +284,9 @@ static void test(void *arg)
             sndSilence();
             wait_ms(50);
             sndPopGroup();
-            free(arr);
             dc_snd_song_unload(song);
         }
+        g_seq_buf = NULL;
         CHECK(!bad && !slow && dc_snd_stats.missing == miss && !dc_snd_stats.nofit, "139 canciones: %lu no arrancan, %lu atascadas, %lu notas mudas, %lu sin notas en 0,4 s",
               bad, slow, dc_snd_stats.missing - miss, silent);
     }
@@ -388,6 +393,22 @@ static void test(void *arg)
     for (v = i = 0; i < 32; i++)
         v += dc_snd_probe(i, &s, &pos, &hz) >= 0;
     CHECK(v == 0, "al parar quedan %d canales", v);
+    /* 7. del nivel mas justo al menu: las canciones del titulo desalojan el nivel, y al volver se pide otra vez */
+    {
+        extern int dc_snd_lost(void);
+        void *b;
+        free(arr);
+        dc_snd_ctx(0);
+        arr = dc_snd_song_load(0, 0);
+        b = dc_snd_song_load(1, 0);
+        CHECK(arr && b && dc_snd_lost() && !dc_snd_stats.nofit, "menu tras el nivel 11: secuencias %p %p, desalojado %d, %lu sin sitio", arr, b, dc_snd_lost(), dc_snd_stats.nofit);
+        free(arr);
+        free(b);
+        dc_snd_song_unload(-1);
+        dc_snd_ctx(1);
+        level("/cd/L11.PAK");
+        CHECK(!dc_snd_lost(), "de vuelta en el nivel");
+    }
     level("/cd/L03.PAK");
     printf("[sonido] escrituras %lu, notas %lu\n", dc_snd_stats.writes, dc_snd_stats.keyons);
     printf("[selftest] %s\n", g_bad ? "FALLO" : "OK");
