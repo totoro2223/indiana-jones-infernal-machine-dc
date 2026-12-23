@@ -305,7 +305,8 @@ static void header(int l, const Mode *m, int textured, int off, const DcTex *t, 
     int src = PVR_BLEND_ONE, dst = PVR_BLEND_ZERO;
     if (m->clip && (sc_x0 > 0 || sc_y0 > 0 || sc_x1 * RX < 639.5f || sc_y1 * RY < 479.5f)) {
         int x0 = (int)(sc_x0 * RX) >> 5, y0 = (int)(sc_y0 * RY) >> 5;
-        int x1 = ((int)(sc_x1 * RX + 31.9f) >> 5) - 1, y1 = ((int)(sc_y1 * RY + 31.9f) >> 5) - 1;
+        /* hacia fuera, salvo que sobren menos de 3 pixeles: si no, la escena asoma en la banda negra */
+        int x1 = ((int)(sc_x1 * RX + 29) >> 5) - 1, y1 = ((int)(sc_y1 * RY + 29) >> 5) - 1;
         if (x1 > 19) x1 = 19;
         if (y1 > 14) y1 = 14;
         if (x1 < x0) x1 = x0;
@@ -558,7 +559,7 @@ static void triangle(const uint32_t *p, int quad)
         for (i = 0; i < n; i++) st[i] = calc_st(p[4 + i]);
         stp = st;
     }
-    su = sv = om_h & 0x80000 ? 1 / 32.0f : 1 / 16.0f;
+    su = sv = 1 / 32.0f; /* tambien sin perspectiva: el titulo pide 0..39 texeles por casilla de 40 */
     compile(tex, cur_tile);
 
     if ((any & 16) || two) { /* camino lento: recorte o dos capas */
