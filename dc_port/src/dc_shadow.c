@@ -480,16 +480,17 @@ static void upload(const struct Caster *c, pvr_ptr_t tex)
 
 void dc_shadow_next(void) { ncast = 0; stamp++; }
 
+static pvr_ptr_t tex[2]; /* la escena anterior aun puede estar dibujandose con la otra */
+void dc_shadow_vram(void)
+{
+    if ((tex[0] = pvr_mem_malloc(2 * MAXC * N * N * 2))) tex[1] = (uint8_t *)tex[0] + MAXC * N * N * 2;
+}
+
 int dc_shadow_end(void **out)
 {
-    static pvr_ptr_t tex[2]; /* la escena anterior aun puede estar dibujandose con la otra */
     static int flip;
     int i, n = ncells;
     if (n) {
-        if (!tex[0]) {
-            tex[0] = pvr_mem_malloc(2 * MAXC * N * N * 2);
-            tex[1] = (uint8_t *)tex[0] + MAXC * N * N * 2;
-        }
         if (!tex[0]) n = 0;
         else {
             flip ^= 1;

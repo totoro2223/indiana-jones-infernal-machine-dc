@@ -1649,6 +1649,8 @@ void dc_gfx_init(void)
         .opb_overflow_count = 3,
     };
     pvr_init(&params);
+    dc_ui_vram();
+    dc_shadow_vram();
     pvr_set_bg_color(0, 0, 0);
     PVR_SET(PVR_PT_ALPHA_REF, PT_REF);
 }

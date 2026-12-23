@@ -21,6 +21,7 @@ void dc_shadow_view(int seg, const float *view, const float *proj);
 int dc_shadow_of(uint32_t desc);
 
 /* lado del dibujador */
+void dc_shadow_vram(void); /* tras pvr_init */
 void dc_shadow_begin(void);
 void dc_shadow_tag(uint32_t w1, const float vp[8], float rx, float ry);
 void dc_shadow_dirty(void);

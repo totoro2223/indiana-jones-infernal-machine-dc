@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 /* Texto propio del port encima del juego, con la letra de la BIOS. */
+void dc_ui_vram(void); /* tras pvr_init */
 void dc_ui_init(void);
 void dc_ui_notice(const char *text);            /* cartel de unos segundos */
 extern volatile int dc_ui_menu_open;            /* L+R+Arriba: menu de imagen, con el juego detenido */

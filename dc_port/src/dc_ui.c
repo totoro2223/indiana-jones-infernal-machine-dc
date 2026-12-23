@@ -30,12 +30,14 @@ void dc_ui_init(void)
     for (c = 0; c < 95; c++) memcpy(g_font[c], bfont_find_char(c + 32), sizeof g_font[c]);
 }
 
-static pvr_ptr_t font(void)
+static pvr_ptr_t tex;
+
+/* Con la VRAM recien estrenada: en plena partida esta llena de texturas del juego y no hay hueco. */
+void dc_ui_vram(void)
 {
-    static pvr_ptr_t tex;
     volatile uint32_t *d;
     int c, y, x;
-    if (tex || !(tex = pvr_mem_malloc(512 * 128 * 2))) return tex;
+    if (!(tex = pvr_mem_malloc(512 * 128 * 2))) return;
     for (c = 0; c < 95; c++)
         for (y = 0; y < CH; y++) {
             const uint8_t *g = g_font[c] + y / 2 * 3;
@@ -44,7 +46,6 @@ static pvr_ptr_t font(void)
             for (x = 0; x < CW; x += 2)
                 *d++ = (row >> (11 - x) & 1 ? 0xFFFF : 0) | (row >> (10 - x) & 1 ? 0xFFFF0000u : 0);
         }
-    return tex;
 }
 
 static pvr_vertex_t *quad(pvr_vertex_t *v, float x, float y, float w, float h, float z, float u, float t, uint32_t argb)
@@ -153,7 +154,6 @@ int dc_ui_cells(void *cells, int max)
 {
     pvr_vertex_t *v = cells;
     pvr_poly_cxt_t cxt;
-    pvr_ptr_t f;
     static uint64_t since;
     static int frames, fps;
     uint64_t t;
@@ -161,7 +161,7 @@ int dc_ui_cells(void *cells, int max)
         fps = (int)((uint64_t)frames * 10000000 / (t - since));
         frames = 0; since = t;
     }
-    if ((g_left <= 0 && !g_fps && !dc_ui_menu_open) || max < 1024 || !(f = font())) return 0;
+    if ((g_left <= 0 && !g_fps && !dc_ui_menu_open) || max < 1024 || !tex) return 0;
     if (dc_ui_menu_open) {
         pvr_poly_cxt_col(&cxt, PVR_LIST_TR_POLY);
         cxt.gen.culling = PVR_CULLING_NONE;
@@ -169,7 +169,7 @@ int dc_ui_cells(void *cells, int max)
         pvr_poly_compile((pvr_poly_hdr_t *)v++, &cxt);
         v = quad(v, 120, 110, 400, 240, FRONT / 2, 0, 0, 0xC0000000);
     }
-    pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_NONTWIDDLED, 512, 128, f, PVR_FILTER_NONE);
+    pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_NONTWIDDLED, 512, 128, tex, PVR_FILTER_NONE);
     cxt.gen.culling = PVR_CULLING_NONE;
     cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
     pvr_poly_compile((pvr_poly_hdr_t *)v++, &cxt);
