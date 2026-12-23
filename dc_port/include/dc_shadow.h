@@ -28,4 +28,5 @@ int dc_shadow_batch(const DcVtx *v); /* 0: ninguna cara de estos 32 vertices rec
 void dc_shadow_tri(const DcVtx *v, const uint8_t k[4], int n, float zk);
 void dc_shadow_poly(const float (*xyw)[3], int n, float zk);
 int dc_shadow_end(void **cells); /* celdas de 32 bytes que van al principio de TR */
+void dc_shadow_next(void);       /* el juego empieza a juntar el cuadro siguiente */
 #endif

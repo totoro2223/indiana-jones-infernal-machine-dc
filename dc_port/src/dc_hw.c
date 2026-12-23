@@ -6,6 +6,8 @@
 #include "dc_data.h"
 #include "dc_gfx.h"
 #include "dc_os.h"
+#include "dc_shadow.h"
+#include "dc_ui.h"
 #include "pc_worldsnap.h"
 
 enum { EV_SP = 4, EV_SI = 5, EV_AI = 6, EV_DP = 9 };
@@ -111,11 +113,24 @@ typedef struct {
     uint32_t type, flags, ucode_boot, ucode_boot_size, ucode, ucode_size, ucode_data, ucode_data_size;
     uint32_t dram_stack, dram_stack_size, output_buff, output_buff_size, data_ptr, data_size;
 } Task;
+/* El juego espera aqui dentro: se vuelve a dibujar su ultimo cuadro con el menu encima. */
+static void menu(uint32_t dl)
+{
+    volatile uint32_t *vol = (volatile uint32_t *)(MEM_AREA_P2_BASE | 0x00702800);
+    uint64_t from = ticks();
+    uint32_t was = *vol;
+    *vol = was & ~15u; /* sin nadie que atienda la musica, mejor callada */
+    while (dc_ui_menu_step()) dc_gfx_submit(dl);
+    *vol = was;
+    g_time_base += ticks() - from; /* para el juego no paso el tiempo */
+}
 void osSpTaskLoad(void *t) { (void)t; }
 void osSpTaskStartGo(Task *t)
 {
     if (t->type == 1) {
         dc_gfx_submit(t->data_ptr | 0x80000000u);
+        if (dc_ui_menu_open) menu(t->data_ptr | 0x80000000u);
+        dc_shadow_next();
         dc_event(EV_DP);
     } /* el audio (tipo 2) lo mezcla el AICA */
     dc_event(EV_SP);
@@ -173,9 +188,9 @@ static uint16_t pad_buttons(const cont_state_t *s)
         b |= 0x2000; /* Z */
     if (s->rtrig > 64)
         b |= 0x0010;
-    /* L+R+Start y L+R+Abajo son del guardado rapido (dc_save.c) */
+    /* L+R+Start, Abajo y Arriba: guardado rapido y menu de imagen (dc_save.c) */
     if (s->ltrig > 128 && s->rtrig > 128)
-        b &= ~(0x1000 | 0x0004);
+        b &= ~(0x1000 | 0x0004 | 0x0800);
     return b;
 }
 

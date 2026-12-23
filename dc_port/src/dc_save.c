@@ -24,13 +24,14 @@
 #include "pc_worldsnap.h"
 
 #define EEP_SIZE 512
+#define FILE_SIZE (EEP_SIZE + 4) /* detras, las opciones de imagen (dc_ui.c) */
 #define EEP_SETTLE_MS 250 /* el juego escribe dos copias seguidas: una sola pasada a la tarjeta */
 
 static const char *g_eep_name = "INDY_SAVE", *g_quick_name = "INDY_QUICK";
 static mutex_t g_mu = MUTEX_INITIALIZER; /* protege lo que comparten el juego y el hilo */
 static semaphore_t g_work = SEM_INITIALIZER(0);
 
-static uint8_t g_eep[EEP_SIZE];
+static uint8_t g_eep[FILE_SIZE] __attribute__((aligned(4)));
 static int g_eep_loaded, g_eep_dirty;
 static uint8_t *g_raw; /* instantanea a la espera de comprimirse */
 static uint32_t g_raw_len;
@@ -148,7 +149,7 @@ static void write_quick(void)
 
 static void *writer(void *arg)
 {
-    uint8_t copy[EEP_SIZE];
+    uint8_t copy[FILE_SIZE];
     (void)arg;
     for (;;) {
         sem_wait(&g_work);
@@ -158,9 +159,9 @@ static void *writer(void *arg)
             thd_sleep(EEP_SETTLE_MS);
             mutex_lock(&g_mu);
             g_eep_dirty = 0;
-            memcpy(copy, g_eep, EEP_SIZE);
+            memcpy(copy, g_eep, FILE_SIZE);
             mutex_unlock(&g_mu);
-            card_write(g_eep_name, "INDY SAVE", copy, EEP_SIZE);
+            card_write(g_eep_name, "INDY SAVE", copy, FILE_SIZE);
         }
         g_writing = 0;
     }
@@ -198,11 +199,23 @@ static void eep_load(void)
     if (g_eep_loaded)
         return;
     g_eep_loaded = 1;
-    memset(g_eep, 0, EEP_SIZE); /* el juego la ve sin formato y la formatea */
+    memset(g_eep, 0, FILE_SIZE); /* el juego la ve sin formato y la formatea */
     data = card_read(g_eep_name, &len);
-    if (data && len == EEP_SIZE)
-        memcpy(g_eep, data, EEP_SIZE);
+    if (data && (len == EEP_SIZE || len == FILE_SIZE))
+        memcpy(g_eep, data, len);
     free(data);
+    dc_opt_load(*(uint32_t *)(g_eep + EEP_SIZE));
+}
+
+void dc_save_options(void)
+{
+    uint32_t v = dc_opt_value();
+    mutex_lock(&g_mu);
+    if (*(uint32_t *)(g_eep + EEP_SIZE) == v) { mutex_unlock(&g_mu); return; }
+    *(uint32_t *)(g_eep + EEP_SIZE) = v;
+    g_eep_dirty = 1;
+    mutex_unlock(&g_mu);
+    sem_signal(&g_work);
 }
 
 int32_t osEepromProbe(void *mq) { (void)mq; return 1; /* 4 Kbit */ }
@@ -306,13 +319,15 @@ void dc_save_poll(void)
     int rc = 0;
 
     if (st && st->ltrig > 128 && st->rtrig > 128)
-        now = st->buttons & (CONT_START | CONT_DPAD_DOWN | CONT_DPAD_RIGHT);
+        now = st->buttons & (CONT_START | CONT_DPAD_DOWN | CONT_DPAD_RIGHT | CONT_DPAD_UP);
     hit = now & ~was;
     was = now;
     if (hit & CONT_START)
         rc = pc_worldsnap_request_save("vmu", 0, err, sizeof(err));
     else if (hit & CONT_DPAD_DOWN)
         rc = pc_worldsnap_request_load("vmu", 0, err, sizeof(err));
+    else if (hit & CONT_DPAD_UP)
+        dc_ui_menu_open = 1;
     else if ((hit & CONT_DPAD_RIGHT) && dc_start_level >= 0 && pc_worldsnap_in_gameplay())
         dc_next_level(); /* solo en pruebas */
     if (rc)

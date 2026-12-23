@@ -21,6 +21,7 @@ typedef struct {
     uint32_t us_wait;                             /* espera al PVR */
 } DcGfxStats;
 extern DcGfxStats dc_gfx_stats;            /* del ultimo fotograma */
+extern uint32_t dc_gfx_us;                 /* CPU del dibujo del cuadro anterior */
 extern volatile uint32_t dc_gfx_frames;    /* cuadros presentados */
 extern uint32_t dc_gfx_unhandled[8]; /* primeros comandos sin tratar (w0) desde el arranque */
 

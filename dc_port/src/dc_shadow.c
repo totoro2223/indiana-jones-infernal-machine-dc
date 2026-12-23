@@ -453,6 +453,8 @@ static void upload(const struct Caster *c, pvr_ptr_t tex)
     }
 }
 
+void dc_shadow_next(void) { ncast = 0; stamp++; }
+
 int dc_shadow_end(void **out)
 {
     static pvr_ptr_t tex[2]; /* la escena anterior aun puede estar dibujandose con la otra */
@@ -480,8 +482,6 @@ int dc_shadow_end(void **out)
             for (i = 0; i < n; i++) if (!cells[i].cmd) memcpy(&cells[i], hdr[cells[i].oargb], 32);
         }
     }
-    ncast = 0;
-    stamp++;
     *out = cells;
     return n;
 }

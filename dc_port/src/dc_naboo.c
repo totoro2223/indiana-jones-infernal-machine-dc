@@ -1642,6 +1642,7 @@ void dc_gfx_init(void)
 }
 
 volatile uint32_t dc_gfx_frames;
+uint32_t dc_gfx_us;
 void dc_gfx_submit(uint32_t dl)
 {
     uint64_t a, b;
@@ -1690,7 +1691,7 @@ void dc_gfx_submit(uint32_t dl)
     static uint64_t since;
     if (dc_gfx_stats.tris > top_tris) top_tris = dc_gfx_stats.tris;
     pvr_scene_finish();
-    dc_gfx_stats.us_walk = timer_us_gettime64() - b;
+    dc_gfx_us = dc_gfx_stats.us_walk = timer_us_gettime64() - b;
     if (dc_gfx_stats.us_walk > top_cpu) top_cpu = dc_gfx_stats.us_walk;
     sum_cpu += dc_gfx_stats.us_walk;
     if (dc_gfx_frames++ % 300 == 0) {
