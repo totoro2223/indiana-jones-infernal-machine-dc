@@ -84,7 +84,7 @@ __declspec(dllexport) int vq(const uint8_t *blocks, int n, int n0, const uint8_t
             int q = (int)(code[k][c] / scale * max / 255.0f + 0.5f);
             book[c * DIMS + k] = q;
             // igual que expande el decodificador: replica de bits
-            int full = max == 31 ? q << 3 | q >> 2 : max == 15 ? q * 17 : q * 255;
+            int full = max == 31 ? q << 3 | q >> 2 : max == 63 ? q << 2 | q >> 4 : q * (255 / (int)max);
             code[k][c] = full * scale;
         }
     for (int i = 0; i < n; i++) {
