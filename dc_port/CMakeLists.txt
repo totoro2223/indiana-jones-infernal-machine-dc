@@ -11,8 +11,12 @@ set(PC ${REPO}/pc_port)
 # --- Juego: los TU originales; vimgr/pimgr usan la variante de 4 bytes del pc_port ---
 file(GLOB_RECURSE game_src CONFIGURE_DEPENDS ${GAME}/*.c)
 list(FILTER game_src EXCLUDE REGEX "/libultra/(libc|gu)/|/libultra/io/(pimgr|conteep(probe|longread|longwrite))\\.c$|/main/io/heap\\.c$")
-# Ganchos del guardado rapido: el parche 01 del pc_port, aplicado sobre una copia.
-file(COPY ${PC}/patches/decomp/01_savestates.patch DESTINATION ${CMAKE_BINARY_DIR}/patches)
+# El mezclador de MusyX y las voces GSM los sustituye src/dc_snd.c.
+list(FILTER game_src EXCLUDE REGEX "/musyx/runtime/(hardware_(cache|dsp|studio)|stream|stream_core)\\.c$|/main/io/stream_dma\\.c$|/overlay/audio(/.*|_stream_slot_cell_ptr_get)\\.c$")
+# Parches sobre una copia: ganchos del guardado rapido (01 del pc_port) y los de patches/.
+file(GLOB dc_patches CONFIGURE_DEPENDS patches/*.patch)
+file(REMOVE_RECURSE ${CMAKE_BINARY_DIR}/patches)
+file(COPY ${PC}/patches/decomp/01_savestates.patch ${dc_patches} DESTINATION ${CMAKE_BINARY_DIR}/patches)
 execute_process(COMMAND ${Python3_EXECUTABLE} ${PC}/tools/apply_decomp_patches.py
   --src-dir ${GAME} --patch-dir ${CMAKE_BINARY_DIR}/patches --out-dir ${CMAKE_BINARY_DIR}/patched
   --manifest ${CMAKE_BINARY_DIR}/patched.txt COMMAND_ERROR_IS_FATAL ANY)
@@ -36,7 +40,7 @@ set_source_files_properties(${GAME}/musyx/runtime/snd_midictrl.c PROPERTIES COMP
 
 # --- Capa de Dreamcast y rutinas ASM del original ya escritas en C en el pc_port ----
 add_library(base OBJECT
-  src/main.c src/dc_os.c src/dc_save.c src/dc_selftest.c src/dc_asmtest.c src/dc_switch.S src/dc_math.S src/dc_geom.S
+  src/main.c src/dc_os.c src/dc_snd.c src/dc_save.c src/dc_selftest.c src/dc_asmtest.c src/dc_switch.S src/dc_math.S src/dc_geom.S
   ${PC}/src/hle/pc_hle_asm_rewrites.c ${PC}/src/hle/pc_hle_closure_stubs.c
   ${PC}/src/hle/pc_hle_cog_vm.c ${PC}/src/hle/pc_cache_range.c ${PC}/src/hle/pc_libm_alias.c)
 target_include_directories(base PRIVATE include ${PC}/include ${PORTS}/include)
@@ -47,6 +51,13 @@ set_source_files_properties(${PC}/src/hle/pc_hle_asm_rewrites.c PROPERTIES COMPI
   "math_scalar_util_3=ref_math_scalar_util_3;math_scalar_util_4=ref_math_scalar_util_4;math_scalar_util_5=ref_math_scalar_util_5;rle_zero_fill_writer=ref_rle_zero_fill_writer")
 set_source_files_properties(${GAME}/main/math/math_lib.c PROPERTIES COMPILE_DEFINITIONS
   "vec3_normalize=ref_vec3_normalize;math_scalar_util_2=ref_math_scalar_util_2")
+
+option(DC_SND_TEST "Autoprueba del sonido (src/dc_sndtest.c) en vez del juego" OFF)
+if(DC_SND_TEST)
+  target_sources(base PRIVATE src/dc_sndtest.c)
+  target_compile_definitions(base PRIVATE DC_SND_TEST=1)
+  set_source_files_properties(src/dc_snd.c PROPERTIES COMPILE_DEFINITIONS heap_alloc=dc_sndtest_alloc) # sin el heap del juego
+endif()
 
 # --- Datos del juego y alias de nombres -------------------------------------------
 # Los punteros a funcion de los datos necesitan saber que funciones existen: van despues de compilar.

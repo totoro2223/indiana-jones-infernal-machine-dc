@@ -15,6 +15,10 @@ int main(void)
     printf("[ijim] fase 0: enlazado hasta %p, %lu KB libres\n", end,
            (unsigned long)(0x8d000000u - (uint32_t)end) / 1024);
     dc_os_init();
+#ifdef DC_SND_TEST
+    extern void dc_sndtest(void);
+    dc_sndtest(); /* no vuelve */
+#endif
     dc_save_init();
     if (!dc_save_selftest())
         return 1;

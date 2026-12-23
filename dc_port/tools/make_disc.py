@@ -10,7 +10,8 @@ SONGS.BIN   por cancion, su secuencia y sus muestras seguidas
 VOICE.BIN   voces, en streaming
 
 COMMON y MENU: 'IJCM', cantidad y por tramo 3 x u32: posicion en CART.BIN (o 0x80000000 | n: 0 = TEX.DIR,
-1 = SAMP.DIR, 2 = VOICE.DIR, 3 = SAMP.LVL, 4 = muestras comunes, 5 = SONGS.DIR), posicion, bytes.
+1 = SAMP.DIR, 2 = VOICE.DIR, 3 = SAMP.LVL, 4 = muestras comunes, 5 = SONGS.DIR,
+7 = muestras de los menus, en MENU.BIN), posicion, bytes.
 PAK: 'IJPK', nivel, posicion en CART.BIN, bytes, posicion en el archivo, bytes a leer si se viene del nivel
 anterior, 4 cantidades (muestras nuevas, texturas nuevas, texturas y muestras compartidas), 2 u32 en cero, y
 los u16 con los ids en ese orden. Los datos van en el mismo orden; los tamanos salen de los .DIR.
@@ -44,7 +45,7 @@ class Source:
         lvl = self.dirs[3]
         groups = [struct.unpack_from('<HH', lvl, i * 4) for i in range(158)]
         ids = [list(struct.unpack_from(f'<{n}H', lvl, 158 * 4 + first * 2)) for first, n in groups]
-        self.snd_common, self.snd_level, self.snd_song = ids[0], ids[1:1 + LEVELS], ids[2 + LEVELS:]
+        self.snd_common, self.snd_level, self.snd_menu, self.snd_song = ids[0], ids[1:1 + LEVELS], ids[1 + LEVELS], ids[2 + LEVELS:]
         assert len(self.snd_song) == SONGS
         self.tex_level = []
         for n in range(LEVELS):
@@ -132,7 +133,7 @@ def build(src, out):
     cart = lambda names: [(src.files[n][0], src.file(n)) for n in names]
     extra = src.dirs + [b''.join(src.sample(i) for i in src.snd_common), index]
     common = save('COMMON.BIN', make_bundle(cart(src.common_names()) + [(0x80000000 | i, d) for i, d in enumerate(extra)]))
-    save('MENU.BIN', make_bundle(cart(src.menu_names())))
+    save('MENU.BIN', make_bundle(cart(src.menu_names()) + [(0x80000007, b''.join(src.sample(i) for i in src.snd_menu))]))
     save('SONGS.BIN', songs)
     save('VOICE.BIN', open(src.voice, 'rb').read())
     # Orden fisico: arranque, menus, niveles en orden de juego, y en medio lo que se lee durante la partida.
@@ -171,6 +172,7 @@ def check(src, out):
     for n in src.common_names() + src.menu_names():
         assert seen[src.files[n][0]] == src.file(n), n
     assert [seen[0x80000000 | i] for i in range(4)] == src.dirs
+    assert seen[0x80000007] == b''.join(src.sample(i) for i in src.snd_menu)
     songs, index = get('SONGS.BIN'), seen[0x80000005]
     covered = set(src.common_names() + src.menu_names())
     where = {src.files[k][0]: k for k in src.files if k.startswith('sound/s_')}
