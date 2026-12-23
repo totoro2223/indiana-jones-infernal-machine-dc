@@ -11,7 +11,7 @@ import zlib
 
 BLOB = 0x10c290
 MD5 = '70de1eab508596b6bbefd168b5d07194'
-File = collections.namedtuple('File', 'name offset raw stored flags')  # offset: en la ROM
+File = collections.namedtuple('File', 'name offset raw stored flags packed')  # offset: en la ROM
 
 
 class Rom:
@@ -33,7 +33,8 @@ class Rom:
                 yield from self._walk(pos + 32, pos + size, name + '/')
                 pos += size
             else:
-                yield File(name, BLOB + off, raw, raw if stored == 0xffffffff else stored, flags)
+                yield File(name, BLOB + off, raw, raw if stored == 0xffffffff else stored, flags,
+                           stored != 0xffffffff)
                 pos += 32
 
     def names(self):
@@ -42,7 +43,7 @@ class Rom:
     def read(self, name):
         f = self.files[name]
         data = self.data[f.offset:f.offset + f.stored]
-        if f.stored != f.raw:
+        if f.packed:  # no comparar tamanos: hay comprimidos que ocupan lo mismo
             data = zlib.decompress(data)
         assert len(data) == f.raw, name
         return data
