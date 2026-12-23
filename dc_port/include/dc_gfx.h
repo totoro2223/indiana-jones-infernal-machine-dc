@@ -24,6 +24,9 @@ extern DcGfxStats dc_gfx_stats;            /* del ultimo fotograma */
 extern volatile uint32_t dc_gfx_frames;    /* cuadros presentados */
 extern uint32_t dc_gfx_unhandled[8]; /* primeros comandos sin tratar (w0) desde el arranque */
 
+/* El juego (re)escribio la lista de un material: dl = primera orden escrita. */
+void dc_mat_touch(uint32_t dl);
+
 /* --- entre dc_naboo.c y dc_tex.c -------------------------------------------------- */
 /* paged_tex_record_load (patches/10_dc_gfx.patch) escribe esto en vez de los texeles. */
 #define DC_TEX_TAG 0x58544A49u
@@ -38,6 +41,7 @@ typedef struct {
     uint8_t alpha;     /* 0 opaca, 1 recorte, 2 alfa de la textura */
     float su, sv;      /* texeles de N64 -> 0..1 */
     float u0, v0;      /* esquina del rectangulo, si comparte textura */
+    uint32_t wrap;     /* bits de espejo y tope del azulejo (dc_naboo.c) */
 } DcTex;
 
 /* Un azulejo del RDP con sus texeles en RAM. */
@@ -49,6 +53,7 @@ typedef struct {
     uint8_t ia16;       /* paleta IA16 */
 } DcTile;
 
+extern uint32_t dc_tex_gen; /* cambia cuando se sueltan texturas de nivel */
 int dc_tex_level(int id, DcTex *out); /* 0 = no esta en VRAM */
 /* alpha: azulejo del que sale el alfa (T1), o NULL. */
 int dc_tex_runtime(const DcTile *t, const DcTile *alpha, DcTex *out);

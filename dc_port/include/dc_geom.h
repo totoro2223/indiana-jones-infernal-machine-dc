@@ -10,7 +10,7 @@
 typedef struct {
     float x, y, nd, w;
     float sx, sy, iw; /* solo validos con nd > 0 */
-    uint32_t pad;
+    uint32_t out;     /* fuera de 640x480: 1 izq 2 der 4 arriba 8 abajo, 16 delante del plano cercano */
 } DcVtx;
 
 /* Luz ya multiplicada por el factor de color del material (DMEM 0x158/0x15C). El tipo 4,

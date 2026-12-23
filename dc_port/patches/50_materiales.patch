@@ -1,0 +1,29 @@
+--- a/main/gfx/coldtbl_tex.c
++++ b/main/gfx/coldtbl_tex.c
+@@ -1548,12 +1548,15 @@
+ }
+ 
+ u32 dl_timg_texture_load_commands_emit(u32 dl, InstRec *rec, s32 mip, u32 start_lv, u8 load_pal, u16 *tmem, s32 *tex_off_p, s32 pal_addr, u32 *dl_end) {
++    extern void dc_mat_touch(u32 dl); /* DC: dc_naboo.c guarda los materiales resueltos */
+     s32 tex_off;
+     u16 tmem_off;
+     u32 lv;
+     u16 stride;
+     u32 h;
+     s32 area;
++
++    dc_mat_touch(dl);
+ 
+     if (((rec->flags >> 5) & 1) & (start_lv == 1)) {
+         return dl;
+@@ -2608,7 +2611,9 @@
+     u32 texOffWord = rec->tex_off;
+     u32 tbl_idx;
+     u8 st;
+-
++    extern void dc_mat_touch(u32 dl);
++
++    dc_mat_touch((u32)cur);
+     cur = tex_subdl_emitter(cur, rec, 0, 0, 1, &timgAddrOutWord, &texOffWord, wm);
+     if (rec->flags & 0x1C000000U) {
+         cur = tex_subdl_emitter(cur, rec, rec->levels, 1, 0, &timgAddrOutWord, &texOffWord, wm);

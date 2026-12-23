@@ -19,6 +19,7 @@ static pvr_ptr_t *g_lvl; /* por id */
 #define SETS 32
 static struct Rt { uint32_t hash; pvr_ptr_t ptr; uint32_t frame; DcTex t; } g_rt[SETS][WAYS];
 static uint32_t g_frame = 4;
+uint32_t dc_tex_gen;
 
 static int log2sz(uint32_t n) { int l = 0; while ((8u << l) < n) l++; return l; }
 
@@ -51,6 +52,7 @@ void dc_tex_level_begin(const uint16_t *ids, int n)
     if (!dir_ready()) return;
     memset(keep, 0, sizeof keep);
     for (int i = 0; i < n; i++) keep[(ids[i] & 8191) >> 3] |= 1 << (ids[i] & 7);
+    dc_tex_gen++;
     pvr_wait_render_done();
     for (uint32_t i = 0; i < g_ndir; i++)
         if (g_lvl[i] && !(keep[i >> 3] & (1 << (i & 7)))) {

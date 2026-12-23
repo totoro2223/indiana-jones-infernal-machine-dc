@@ -12,6 +12,7 @@
 #include <malloc.h>
 #include <unistd.h>
 #include <dc/sq.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "dc_geom.h"
@@ -22,6 +23,11 @@ uint32_t dc_gfx_unhandled[8];
 
 extern int16_t coldtbl_ptr[]; /* ancho y alto del framebuffer del juego */
 
+#ifdef IJIM_PROF /* que el perfil distinga cada pieza */
+#define PIECE __attribute__((noinline))
+#else
+#define PIECE
+#endif
 #define RAM(a) ((void *)(0x8C000000u | ((a) & 0xFFFFFF)))
 #define NEAR_EPS 1e-4f
 #define DEPTH_K 65536.0f
@@ -33,7 +39,10 @@ static uint8_t dmem[0x1000] __attribute__((aligned(32)));
 static uint16_t cell16(uint32_t a) { return *(uint16_t *)(dmem + (a ^ 2)); } /* mitad de una celda de MOVEWORD */
 
 static DcVtx vtx[32] __attribute__((aligned(32)));
-static uint8_t outc[32]; /* fuera de pantalla: 1 izq 2 der 4 arriba 8 abajo, 16 delante del plano cercano */
+/* Color ya calculado de cada vertice; vale mientras no cambien el material, las luces ni el vertice. */
+static struct Shaded { uint32_t tag, argb, oargb; } shaded[32];
+static uint32_t shade_gen; /* de 256 en 256: el byte bajo de la marca es el indice de color */
+#define RESHADE() (shade_gen += 256)
 static uint32_t lit[64 + 8]; /* DMEM 0xD40: colores iluminados, ARGB */
 static float mvp[4][4], mtx2[4][4];
 static float vp[8]; /* escala x y z 0, traslacion x y z 0; en pixeles del juego */
@@ -79,7 +88,10 @@ typedef struct {
     float a0, a1;       /* alfa = a0 + a1 * alfa de la luz */
     int off;            /* necesita color de desplazamiento */
 } Coef;
-static Coef c1, c2; /* c2: segunda pasada con T1 */
+static Coef own1, own2;
+static Coef *pc1 = &own1, *pc2 = &own2; /* apuntan a la memoria de compile_coef */
+#define c1 (*pc1)
+#define c2 (*pc2) /* segunda pasada con T1 */
 static int two, want_two; /* 0 no, 1 suma, 2 multiplica */
 static int need_t1a, uses_t0a;
 static int have_tex, fog_mode; /* fog_mode: 0 no, 1 por vertice, 2 constante */
@@ -152,7 +164,7 @@ static int no_t1(int cyc2)
 
 static int tiny(float f) { return fabsf(f) < 0.004f; }
 
-static void compile_coef(int textured)
+static void compile_coef_now(int textured)
 {
     int cyc2 = (om_h >> 20 & 3) == 1, i, add = 0, mul = 0, fast, one = no_t1(cyc2);
     uint32_t p, a, b;
@@ -212,6 +224,33 @@ static void compile_coef(int textured)
     if (fog_mode && textured) c1.off = 1;
 }
 
+/* Los materiales se repiten en cada cuadro y las particulas alternan unos pocos colores. */
+static void compile_coef(int textured)
+{
+    static struct Memo {
+        uint32_t k[6];
+        Coef a1, a2;
+        int want_two, need_t1a, uses_t0a, fog_mode, blended, additive;
+    } memo[256];
+    /* sin textura ni PRIM/ENV en juego la clave varia igual: solo cuesta otra entrada */
+    uint32_t a = om_l & ~0x3Fu, b = (om_h & 0x00300000) | primlod << 1 | textured | 0x80000000u;
+    uint32_t h = (cc0 ^ cc1 * 0x9E3779B1u) + a;
+    struct Memo *m;
+    h = (h ^ prim ^ env * 0x85EBCA6Bu) * 0x9E3779B1u + b;
+    m = &memo[(h ^ h >> 13 ^ h >> 22) & 255];
+    if (m->k[0] == cc0 && m->k[1] == cc1 && m->k[2] == prim && m->k[3] == env && m->k[4] == a && m->k[5] == b) {
+        pc1 = &m->a1; pc2 = &m->a2;
+        want_two = m->want_two; need_t1a = m->need_t1a; uses_t0a = m->uses_t0a;
+        fog_mode = m->fog_mode; blended = m->blended; additive = m->additive;
+        return;
+    }
+    pc1 = &m->a1; pc2 = &m->a2;
+    compile_coef_now(textured);
+    m->k[0] = cc0; m->k[1] = cc1; m->k[2] = prim; m->k[3] = env; m->k[4] = a; m->k[5] = b;
+    m->want_two = want_two; m->need_t1a = need_t1a; m->uses_t0a = uses_t0a;
+    m->fog_mode = fog_mode; m->blended = blended; m->additive = additive;
+}
+
 /* --- texturas ------------------------------------------------------------------------ */
 static const uint8_t *tmem_ptr(uint32_t tm, int *swap)
 {
@@ -264,11 +303,163 @@ static int tile_tex(int n, int alpha_from, DcTex *out, float uv[4])
         if (!dc_tex_runtime(&d, two_tiles ? &al : NULL, out)) return 0;
     }
 coords:
+    out->wrap = (t->cms & 1) << 18 | (t->cmt & 1) << 17
+              | ((t->cms & 2) || !t->masks ? 1 : 0) << 16 | ((t->cmt & 2) || !t->maskt ? 1 : 0) << 15;
     uv[0] = shift(t->shs) * out->su;
     uv[1] = (half - t->sl * 0.25f) * out->su + out->u0;
     uv[2] = shift(t->sht) * out->sv;
     uv[3] = (half - t->tl * 0.25f) * out->sv + out->v0;
     return 1;
+}
+
+/* --- listas de material ------------------------------------------------------------------
+ * El juego cuelga de cada cubeta la lista que carga su textura y su combinador, y solo la reescribe
+ * al mover o cambiar la textura (dc_mat_touch). Se guarda lo que deja puesto y la textura resuelta. */
+static struct Mat {
+    uint32_t a;                          /* 0 = libre */
+    uint32_t mh, vh, ml, vl;             /* bits de om_h y om_l que pone */
+    uint32_t cc0, cc1, prim, env, set;   /* set: 1 FC, 2 PRIM, 4 ENV */
+    uint32_t primlod;
+    uint32_t key, gen;                   /* con que se resolvio la textura; 0 = sin resolver */
+    int two;
+    DcTex t0, t1;
+    float uv0[4], uv1[4];
+} mats[256], *mat_cur; /* mat_cur: de el son las texturas, y tiles/tload pueden estar sin poner */
+static int tiles_stale;
+#define MAT_SLOT(a) (&mats[((a) >> 3) * 0x9E3779B1u >> 24])
+
+void dc_mat_touch(uint32_t dl)
+{
+    int i;
+    for (i = 0; i < 2; i++) { /* a veces reescribe a partir de la septima orden */
+        uint32_t a = (dl - 8 - i * 56) & 0xFFFFFF;
+        struct Mat *m = MAT_SLOT(a);
+        if (m->a == a) { m->a = 0; if (mat_cur == m) mat_cur = NULL; }
+    }
+}
+
+static void loaded(uint32_t tm, int swap)
+{
+    int i;
+    for (i = 0; i < ntload && tload[i].tmem != tm; i++) ;
+    if (i == 16) i = 0;
+    else if (i == ntload) ntload++;
+    tload[i].tmem = tm; tload[i].addr = timg; tload[i].swap = swap;
+    dirty |= DIRTY_TEX;
+}
+
+static int tile_op(uint32_t w0, uint32_t w1) /* 0 = no es de texturas */
+{
+    struct Tile *t = &tiles[w1 >> 24 & 7];
+    switch (w0 >> 24) {
+    case 0xFD: timg = w1; return 1;
+    case 0xF0: loaded(t->tmem, 0); return 1;
+    case 0xF3: loaded(t->tmem, (w1 & 0xFFF) == 0); return 1;
+    case 0xF2:
+        t->sl = w0 >> 12 & 0xFFF; t->tl = w0 & 0xFFF; t->sh = w1 >> 12 & 0xFFF; t->th = w1 & 0xFFF;
+        dirty |= DIRTY_TEX;
+        return 1;
+    case 0xF5:
+        t->fmt = w0 >> 21 & 7; t->siz = w0 >> 19 & 3; t->line = w0 >> 9 & 0x1FF; t->tmem = w0 & 0x1FF;
+        t->pal = w1 >> 20 & 15; t->cmt = w1 >> 18 & 3; t->maskt = w1 >> 14 & 15; t->sht = w1 >> 10 & 15;
+        t->cms = w1 >> 8 & 3; t->masks = w1 >> 4 & 15; t->shs = w1 & 15;
+        dirty |= DIRTY_TEX;
+        return 1;
+    }
+    return 0;
+}
+
+static uint32_t field_mask(uint32_t w0)
+{
+    uint32_t k = w0 & 31, m = w0 >> 8 & 31;
+    int off = 31 - (int)m - (int)k;
+    if (off < 0) { k = 31 - m; off = 0; }
+    return (k == 31 ? 0xFFFFFFFFu : (2u << k) - 1) << off;
+}
+
+/* Ejecuta la lista de un material; con m, apunta lo que cambia; sin m, solo pone los azulejos.
+ * 0 = trae algo que no es de un material. */
+static int mat_run(uint32_t a, struct Mat *m)
+{
+    const uint32_t *c = RAM(a), *p = c + 2;
+    int n;
+    for (n = 0; n < 128; n++, p += 2) {
+        uint32_t w0, w1, mask;
+        if (p == c + 66 || p[0] >> 24 == 0xB5) {
+            if ((c[0] & 0xFFFFFF) < 0x10000) return 0;
+            c = RAM(c[0]); p = c + 2;
+        }
+        w0 = p[0]; w1 = p[1];
+        if (tile_op(w0, w1)) continue;
+        switch (w0 >> 24) {
+        case 0xB8: return 1;
+        case 0x00: case 0xE6: case 0xE7: case 0xE8: case 0xE9: continue;
+        }
+        if (!m) continue;
+        switch (w0 >> 24) {
+        case 0xBA:
+            mask = field_mask(w0);
+            if ((w0 >> 16 & 7) == 0) { m->mh |= mask; m->vh = (m->vh & ~mask) | (w1 & mask); }
+            else if ((w0 >> 16 & 7) == 4) { m->ml |= mask; m->vl = (m->vl & ~mask) | (w1 & mask); }
+            break;
+        case 0xFA: m->set |= 2; m->prim = w1; m->primlod = w0 & 255; break;
+        case 0xFB: m->set |= 4; m->env = w1; break;
+        case 0xFC: m->set |= 1; m->cc0 = w0 & 0xFFFFFF; m->cc1 = w1; break;
+        default: return 0;
+        }
+    }
+    return 0;
+}
+
+#define SET(var, val, bits) do { uint32_t v_ = (val); if (var != v_) { var = v_; dirty |= bits; mode_dirty = 1; } } while (0)
+
+static void set_modes(uint32_t h, uint32_t l)
+{
+    if (h == om_h && l == om_l) return;
+    if (((h ^ om_h) & 0x00300000u) || ((l ^ om_l) & ~0x3Fu)) dirty |= DIRTY_COEF;
+    if ((h ^ om_h) & 0xF000) dirty |= DIRTY_TEX; /* filtro y paleta */
+    om_h = h; om_l = l;
+    mode_dirty = 1;
+}
+
+/* Aplica un material. 0 = hay que recorrer su lista como una cualquiera. */
+static int material(uint32_t a)
+{
+    struct Mat *m;
+    a &= 0xFFFFFF;
+    if (a < 0x10000 || (a & 3)) return 0;
+    m = MAT_SLOT(a);
+    if (m->a != a) {
+        memset(m, 0, sizeof *m);
+        ntload = 0; /* la lista carga todo lo que usa */
+        if (mat_cur == m) mat_cur = NULL;
+        if (!mat_run(a, m)) { mat_cur = NULL; tiles_stale = 0; dirty |= DIRTY_TEX; return 0; }
+        m->a = a;
+        mat_cur = m;
+        tiles_stale = 0;
+        dirty |= DIRTY_TEX;
+    } else if (mat_cur != m) {
+        mat_cur = m;
+        tiles_stale = 1;
+        dirty |= DIRTY_TEX;
+    }
+    set_modes((om_h & ~m->mh) | m->vh, (om_l & ~m->ml) | m->vl);
+    if (m->set & 1) { SET(cc0, m->cc0, DIRTY_COEF); SET(cc1, m->cc1, DIRTY_COEF); }
+    if (m->set & 2) { SET(prim, m->prim, DIRTY_COEF); primlod = m->primlod; }
+    if (m->set & 4) SET(env, m->env, DIRTY_COEF);
+    return 1;
+}
+
+/* Antes de tocar o leer tiles/tload fuera de un material. */
+static void tiles_live(void)
+{
+    if (tiles_stale) { tiles_stale = 0; ntload = 0; mat_run(mat_cur->a, NULL); }
+}
+
+static int level_tile(int n)
+{
+    const uint8_t *p = tmem_ptr(tiles[n & 7].tmem, NULL);
+    return p && !((uint32_t)p & 3) && dc_tex_tag_id((const uint32_t *)p) >= 0;
 }
 
 static void compile(int textured, int tile)
@@ -282,6 +473,17 @@ static void compile(int textured, int tile)
         if (was2 != want_two || was != need_t1a) dirty |= DIRTY_TEX;
     }
     if (dirty & DIRTY_TEX) {
+        uint32_t key = 0x80000000u | tile | textured << 3 | need_t1a << 4 | want_two << 5 | (om_h & 0xF000);
+        struct Mat *m = textured ? mat_cur : NULL;
+        if (m && m->key == key && m->gen == dc_tex_gen) {
+            have_tex = 1;
+            two = m->two;
+            t0 = m->t0;
+            memcpy(uv0, m->uv0, sizeof uv0);
+            if (two) { t1 = m->t1; memcpy(uv1, m->uv1, sizeof uv1); }
+            goto resolved;
+        }
+        if (textured) tiles_live();
         have_tex = 0;
         two = want_two;
         if (textured) {
@@ -294,12 +496,20 @@ static void compile(int textured, int tile)
                 if (!have_tex || !b || (b != a && dc_tex_tag_id(a) >= 0 && dc_tex_tag_id(b) < 0 && b > a && b < a + 4096)
                     || !tile_tex(tile + 1, -1, &t1, uv1)) two = 0;
             }
+            /* solo las de nivel tienen sitio fijo en VRAM */
+            if (m && have_tex && level_tile(tile) && (!two || level_tile(tile + 1))) {
+                m->key = key; m->gen = dc_tex_gen; m->two = two;
+                m->t0 = t0; memcpy(m->uv0, uv0, sizeof uv0);
+                if (two) { m->t1 = t1; memcpy(m->uv1, uv1, sizeof uv1); }
+            }
         }
     }
+resolved:
     mat_textured = textured;
     mat_tile = tile;
     dirty = 0;
     mode_dirty = 1;
+    RESHADE();
 }
 
 /* --- listas ---------------------------------------------------------------------------- */
@@ -320,7 +530,7 @@ static int room(int l, int n)
 
 typedef struct { int cmp, nowrite, clip, pass2; } Mode;
 
-static void header(int l, const Mode *m, int textured, int off, const DcTex *t, const struct Tile *ti)
+static PIECE void header(int l, const Mode *m, int textured, int off, const DcTex *t)
 {
     struct Out *o = &out[l];
     uint32_t h[4], clip = 0, *w;
@@ -352,8 +562,7 @@ static void header(int l, const Mode *m, int textured, int off, const DcTex *t, 
         /* textura opaca o alfa que no viene de ella */
         int noalpha = l == L_OP || m->pass2 || !(uses_t0a || need_t1a);
         h[2] |= noalpha << 19 | (l == L_OP ? PVR_TXRENV_MODULATE : PVR_TXRENV_MODULATEALPHA) << 6
-              | (ti->cms & 1) << 18 | (ti->cmt & 1) << 17
-              | ((ti->cms & 2) || !ti->masks ? 1 : 0) << 16 | ((ti->cmt & 2) || !ti->maskt ? 1 : 0) << 15
+              | t->wrap
               | ((om_h >> 12 & 3) ? PVR_FILTER_BILINEAR : PVR_FILTER_NEAREST) << 13
               | 4 << 8 | t->us << 3 | t->vs;
         h[3] = t->mode3;
@@ -456,12 +665,12 @@ static float tri_mode(int *l, Mode *m)
     return k;
 }
 
-static void draw_pass(int l, const Mode *m, const Coef *c, const DcTex *t, const struct Tile *ti,
+static void draw_pass(int l, const Mode *m, const Coef *c, const DcTex *t,
                       const float uv[4], const CV *cv, int n, const uint8_t *ord, float zk)
 {
     int tex = c->tex && have_tex, i;
     if (!room(l, n)) return;
-    header(l, m, tex, tex && c->off, t, ti);
+    header(l, m, tex, tex && c->off, t);
     for (i = 0; i < n; i++) {
         const CV *p = &cv[ord[i]];
         float iw = 1.0f / p->w;
@@ -477,7 +686,7 @@ static void draw_pass(int l, const Mode *m, const Coef *c, const DcTex *t, const
     dc_gfx_stats.verts += n;
 }
 
-static void draw_poly(const CV *cv, int n)
+static PIECE void draw_poly(const CV *cv, int n)
 {
     static const uint8_t strip[7][6] = { {0}, {0}, {0}, {0,1,2}, {1,0,2,3}, {0,1,4,2,3}, {0,1,5,2,4,3} };
     Mode m;
@@ -485,14 +694,14 @@ static void draw_poly(const CV *cv, int n)
     float zk = tri_mode(&l, &m);
     set_pt_scale(l);
     /* {1,0,2,3} es la tira de (a,b,c)(a,c,d) */
-    draw_pass(l, &m, &c1, &t0, &tiles[mat_tile & 7], uv0, cv, n, strip[n], zk);
+    draw_pass(l, &m, &c1, &t0, uv0, cv, n, strip[n], zk);
     dc_gfx_stats.tris += n - 2;
     if (two) {
         m.pass2 = 1;
         m.nowrite = 1;
         if (l != L_TR) m.cmp = PVR_DEPTHCMP_EQUAL;
         pt_scale = 1;
-        draw_pass(L_TR, &m, &c2, &t1, &tiles[(mat_tile + 1) & 7], uv1, cv, n, strip[n], zk);
+        draw_pass(L_TR, &m, &c2, &t1, uv1, cv, n, strip[n], zk);
     }
 }
 
@@ -504,7 +713,7 @@ static int offscreen(const CV *p, int n)
     return a;
 }
 
-static void clip_tri(const CV *a, const CV *b, const CV *c)
+static PIECE void clip_tri(const CV *a, const CV *b, const CV *c)
 {
     const CV *in[3] = { a, b, c };
     CV o[4];
@@ -538,34 +747,19 @@ static uint32_t calc_st(uint32_t idx)
     return (uint32_t)(int)(X * k * (int16_t)cell16(0xEC)) << 16 | ((int)(Y * k * (int16_t)cell16(0xEE)) & 0xFFFF);
 }
 
-/* Marcas de los vertices recien transformados. */
-static void mark(int i, int n)
+/* Camino lento de un triangulo: recorte, dos capas o reflejos. */
+static PIECE void triangle(const uint32_t *p, int quad)
 {
-    for (; n--; i++) {
-        DcVtx *v = &vtx[i];
-        float w = v->w;
-        outc[i] = (v->x < 0) | (v->x > 640 * w) << 1 | (v->y < 0) << 2 | (v->y > 480 * w) << 3 | (v->nd <= NEAR_EPS) << 4;
-        v->pad = 0xFFFFFFFF; /* niebla sin calcular */
-    }
-}
-
-static void triangle(const uint32_t *p, int quad)
-{
-    static const uint8_t order[2][4] = { { 0, 1, 2 }, { 1, 0, 2, 3 } };
-    static Mode md;
-    static int ml;
-    static float mk;
     int tex = (p[0] & 0x200) != 0, n = 3 + quad, i, all = 31, any = 0;
     uint32_t slot[4] = { p[1] >> 16 & 0xFFF, p[1] & 0xFFF, p[3] >> 16 & 0xFFF, p[3] & 0xFFF };
     uint32_t col[4] = { p[2] >> 16 & 255, p[2] >> 8 & 255, p[2] & 255, p[2] >> 24 }, st[4];
     const uint32_t *stp = p + 4;
-    float su, sv;
-    if ((om_h >> 20 & 3) >= 2) return;
+    CV cv[4];
     for (i = 0; i < n; i++) {
         uint32_t k = (slot[i] - 0x600) / 40;
         if (slot[i] < 0x600 || k >= 32) return;
         slot[i] = k;
-        all &= outc[k]; any |= outc[k];
+        all &= vtx[k].out; any |= vtx[k].out;
     }
     if (all) return;
     if (geom & 0x2000) { /* la cara trasera, sin dividir: det(x, y, w) */
@@ -581,53 +775,108 @@ static void triangle(const uint32_t *p, int quad)
         for (i = 0; i < n; i++) st[i] = calc_st(p[4 + i]);
         stp = st;
     }
-    su = sv = 1 / 32.0f; /* tambien sin perspectiva: el titulo pide 0..39 texeles por casilla de 40 */
-    compile(tex, cur_tile);
-
-    if ((any & 16) || two) { /* camino lento: recorte o dos capas */
-        CV cv[4];
-        for (i = 0; i < n; i++) {
-            const DcVtx *v = &vtx[slot[i]];
-            uint32_t c = lit[col[i] >> 2];
-            cv[i].x = v->x; cv[i].y = v->y; cv[i].nd = v->nd; cv[i].w = v->w;
-            cv[i].c[0] = c >> 16 & 255; cv[i].c[1] = c >> 8 & 255; cv[i].c[2] = c & 255; cv[i].c[3] = c >> 24;
-            cv[i].s = tex ? (int16_t)(stp[i] >> 16) * su : 0;
-            cv[i].t = tex ? (int16_t)stp[i] * sv : 0;
-        }
-        mode_dirty = 1;
-        if (!(any & 16)) { draw_poly(cv, n); return; }
-        clip_tri(&cv[0], &cv[1], &cv[2]);
-        if (quad) clip_tri(&cv[0], &cv[2], &cv[3]);
-        return;
+    for (i = 0; i < n; i++) {
+        const DcVtx *v = &vtx[slot[i]];
+        uint32_t c = lit[col[i] >> 2];
+        cv[i].x = v->x; cv[i].y = v->y; cv[i].nd = v->nd; cv[i].w = v->w;
+        cv[i].c[0] = c >> 16 & 255; cv[i].c[1] = c >> 8 & 255; cv[i].c[2] = c & 255; cv[i].c[3] = c >> 24;
+        /* tambien sin perspectiva: el titulo pide 0..39 texeles por casilla de 40 */
+        cv[i].s = tex ? (int16_t)(stp[i] >> 16) * (1 / 32.0f) : 0;
+        cv[i].t = tex ? (int16_t)stp[i] * (1 / 32.0f) : 0;
     }
+    mode_dirty = 1;
+    if (!(any & 16)) { draw_poly(cv, n); return; }
+    clip_tri(&cv[0], &cv[1], &cv[2]);
+    if (quad) clip_tri(&cv[0], &cv[2], &cv[3]);
+}
 
+/* Triangulos seguidos con el mismo estado. Devuelve la primera orden que no lo es. */
+static PIECE const uint32_t *triangles(const uint32_t *p, const uint32_t *end)
+{
+    /* (ranura - 0x600) / 8 -> vertice; 255 = no cae en uno */
+    static uint8_t vert[160];
+    static const uint8_t order[2][4] = { { 0, 1, 2 }, { 1, 0, 2, 3 } };
+    static Mode md;
+    static int ml;
+    static float mk;
+    float su, sv, ou, ov;
+    int l, tex, fog;
+    if (!vert[1]) { memset(vert, 255, sizeof vert); for (int i = 0; i < 32; i++) vert[i * 5] = i; }
+    if ((om_h >> 20 & 3) >= 2) goto skip;
+again:
+    tex = p[0] >> 9 & 1;
+    if (dirty | (mat_textured ^ tex) | (mat_tile ^ cur_tile)) compile(tex, cur_tile);
     if (mode_dirty) {
         mode_dirty = 0;
         mk = tri_mode(&ml, &md);
         set_pt_scale(ml);
-        if (!room(ml, 0)) return;
-        header(ml, &md, tex && have_tex, tex && have_tex && c1.off, &t0, &tiles[mat_tile & 7]);
+        if (!room(ml, 0)) goto skip;
+        header(ml, &md, tex && have_tex, tex && have_tex && c1.off, &t0);
+        RESHADE(); /* niebla y escala de alfa */
     }
-    if (!room(ml, n)) return;
-    su *= uv0[0]; sv *= uv0[2];
-    for (i = 0; i < n; i++) {
-        int k = order[quad][i];
-        DcVtx *v = &vtx[slot[k]];
-        V *o = vnext(ml);
-        uint32_t off;
-        if (v->pad == 0xFFFFFFFF) v->pad = fog_at(v->nd, v->iw);
-        o->cmd = i == n - 1 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-        o->x = v->sx; o->y = v->sy; o->z = v->iw * mk;
-        if (tex) {
-            o->u = (int16_t)(stp[k] >> 16) * su + uv0[1];
-            o->v = (int16_t)stp[k] * sv + uv0[3];
+    l = ml;
+    fog = fog_mode == 1 || (geom & 0x10000);
+    su = uv0[0] * (1 / 32.0f); sv = uv0[2] * (1 / 32.0f); ou = uv0[1]; ov = uv0[3];
+    for (;;) {
+        uint32_t w0 = p[0], a = (p[1] >> 16) - 0x600, b = (p[1] & 0xFFFF) - 0x600, c = (p[3] >> 16) - 0x600, d, col = p[2];
+        int quad = w0 >> 24 == 0xB4, i, n = 3 + quad;
+        const DcVtx *v[4];
+        uint32_t all, any, k[4];
+        if (a >= 0x500 || b >= 0x500 || c >= 0x500) goto next;
+        k[0] = vert[a >> 3]; k[1] = vert[b >> 3]; k[2] = vert[c >> 3]; k[3] = 0;
+        if (quad) {
+            d = (p[3] & 0xFFFF) - 0x600;
+            if (d >= 0x500) goto next;
+            k[3] = vert[d >> 3];
         }
-        o->argb = shade(&c1, lit[col[k] >> 2], v->pad, &off);
-        o->oargb = off;
-        vdone(ml, o);
+        if ((k[0] | k[1] | k[2] | k[3]) > 31) goto next;
+        v[0] = &vtx[k[0]]; v[1] = &vtx[k[1]]; v[2] = &vtx[k[2]];
+        all = v[0]->out & v[1]->out & v[2]->out; any = v[0]->out | v[1]->out | v[2]->out;
+        if (quad) { v[3] = &vtx[k[3]]; all &= v[3]->out; any |= v[3]->out; }
+        if (all) goto next;
+        if ((any & 16) || two || (w0 & 0x800)) { /* recorte, dos capas o reflejos */
+            triangle(p, quad);
+            p += tex ? 8 : 4;
+            if (p < end && (p[0] >> 24 == 0xB4 || p[0] >> 24 == 0xBF)) goto again;
+            return p;
+        }
+        if (geom & 0x2000) {
+            float x = v[0]->sx, y = v[0]->sy, x2 = v[2]->sx - x, y2 = v[2]->sy - y;
+            if ((v[1]->sx - x) * y2 - (v[1]->sy - y) * x2 >= 0
+                && (!quad || x2 * (v[3]->sy - y) - y2 * (v[3]->sx - x) >= 0)) goto next;
+        }
+        if (!room(l, n)) goto next;
+        for (i = 0; i < n; i++) {
+            int j = order[quad][i];
+            uint32_t ci = j == 3 ? col >> 24 : col >> (16 - 8 * j) & 255, tag = shade_gen | ci;
+            const DcVtx *q = v[j];
+            struct Shaded *sh = &shaded[k[j]];
+            V *o;
+            if (sh->tag != tag) {
+                sh->tag = tag;
+                sh->argb = shade(&c1, lit[ci >> 2], fog ? fog_at(q->nd, q->iw) : 0, &sh->oargb);
+            }
+            o = vnext(l);
+            o->cmd = i == n - 1 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
+            o->x = q->sx; o->y = q->sy; o->z = q->iw * mk;
+            if (tex) {
+                uint32_t st = p[4 + j];
+                o->u = (int16_t)(st >> 16) * su + ou;
+                o->v = (int16_t)st * sv + ov;
+            }
+            o->argb = sh->argb;
+            o->oargb = sh->oargb;
+            vdone(l, o);
+        }
+        dc_gfx_stats.verts += n;
+        dc_gfx_stats.tris += n - 2;
+    next:
+        p += tex ? 8 : 4;
+        if (p >= end || (p[0] >> 24 != 0xB4 && p[0] >> 24 != 0xBF)) return p;
+        if ((int)(p[0] >> 9 & 1) != tex) goto again;
     }
-    dc_gfx_stats.verts += n;
-    dc_gfx_stats.tris += n - 2;
+skip:
+    return p + (p[0] & 0x200 ? 8 : 4);
 }
 
 /* --- rectangulos ------------------------------------------------------------------------------ */
@@ -671,7 +920,7 @@ static void rect(float x0, float y0, float x1, float y1, float s0, float t0_, fl
         int ll = pass ? L_TR : l, tx = tex && have_tex;
         if (pass) { m.pass2 = 1; m.nowrite = 1; if (l != L_TR) m.cmp = PVR_DEPTHCMP_EQUAL; pt_scale = 1; }
         if (!room(ll, 4)) return;
-        header(ll, &m, tx, tx && cf->off, pass ? &t1 : &t0, &tiles[(mat_tile + pass) & 7]);
+        header(ll, &m, tx, tx && cf->off, pass ? &t1 : &t0);
         c = shade(cf, color, 0, &off);
         for (i = 0; i < 4; i++) {
             V *v = vnext(ll);
@@ -700,7 +949,7 @@ static float prim_iw(void)
     return iw > 1 / 32768.0f ? iw * DEPTH_K * z_epoch : 2.0f * z_epoch;
 }
 
-static void texrect(const uint32_t *p, int flip)
+static PIECE void texrect(const uint32_t *p, int flip)
 {
     float x1 = (p[0] >> 12 & 0xFFF) * 0.25f, y1 = (p[0] & 0xFFF) * 0.25f;
     float x0 = (p[1] >> 12 & 0xFFF) * 0.25f, y0 = (p[1] & 0xFFF) * 0.25f;
@@ -734,6 +983,7 @@ static void fillrect(uint32_t w0, uint32_t w1)
         c |= c >> 5 & 0x070707;
         x1 += 1; y1 += 1;
         /* un material plano para el relleno */
+        pc1 = &own1;
         memset(&c1, 0, sizeof c1);
         c1.plain = 1; c1.a0 = 255;
         two = blended = fog_mode = uses_t0a = need_t1a = 0;
@@ -783,7 +1033,7 @@ static void use_mvp(int origin)
     xm_which = 1;
 }
 
-static void load_vtx(uint32_t w0, uint32_t w1)
+static PIECE void load_vtx(uint32_t w0, uint32_t w1)
 {
     uint32_t a = w0 >> 8 & 0xFFF, n = w1 >> 24 & 0x7F, i;
     const int16_t (*src)[4] = (const int16_t (*)[4])(dmem + a);
@@ -801,7 +1051,7 @@ static void load_vtx(uint32_t w0, uint32_t w1)
     }
     use_mvp(1);
     dc_vtx_xform(vtx, src, n);
-    mark(0, n);
+    RESHADE();
 }
 
 /* 05:18, piel de dos huesos: los vertices marcados se transforman con la segunda matriz. */
@@ -811,11 +1061,11 @@ static void gen_vertices(uint32_t mask)
     if (!mask) return;
     set_xmtrx(mtx2, 0, 0, 0);
     xm_which = 2;
+    RESHADE();
     while (mask >> i) {
         if (!(mask >> i & 1)) { i++; continue; }
         for (n = 1; i + n < 32 && (mask >> (i + n) & 1); n++) ;
         dc_vtx_xform(&vtx[i], (const int16_t (*)[4])DP16(0x170 + i * 8), n);
-        mark(i, n);
         i += n;
         if (i >= 32) break;
     }
@@ -828,7 +1078,7 @@ static inline uint32_t mul_rgba(uint32_t argb, uint32_t rgba) /* por canal, >> 8
          | ((argb >> 8 & 255) * (rgba >> 16 & 255) >> 8) << 8 | (argb & 255) * (rgba >> 8 & 255) >> 8;
 }
 
-static void colors565(uint32_t a, uint32_t n)
+static PIECE void colors565(uint32_t a, uint32_t n)
 {
     uint16_t *s = (uint16_t *)(dmem + a);
     uint32_t *d = (uint32_t *)(dmem + a);
@@ -855,7 +1105,7 @@ static void light_runs(float (*acc)[4], int n, const uint8_t *lp, DcLight *l, in
     }
 }
 
-static void lighting(uint32_t w0, uint32_t w1)
+static PIECE void lighting(uint32_t w0, uint32_t w1)
 {
     static float acc[64][4], add[64][4];
     uint32_t a = w0 >> 8 & 0xFFC, n = w1 >> 24 & 0x7F, f0 = D32(0x158), i;
@@ -864,6 +1114,7 @@ static void lighting(uint32_t w0, uint32_t w1)
     float fr = f0 >> 24, fg = f0 >> 16 & 255, fb = f0 >> 8 & 255, fa = (f0 & 255) * (1 / 256.0f);
     const uint8_t *lp = dmem + 0xB10;
 
+    RESHADE();
     if (w0 >> 23 & 1) colors565(a, n);
     if (D32(0x15C) != f0) unhandled(0xBC00015C); /* el juego siempre los pone iguales */
     if ((w1 >> 24 | light_n) & 0x80) { /* sin luces: solo el factor */
@@ -951,7 +1202,7 @@ static void dma_chain(uint32_t dst, uint32_t len)
     }
 }
 
-static void movemem(uint32_t w0, uint32_t w1)
+static PIECE void movemem(uint32_t w0, uint32_t w1)
 {
     if (w0 & 0xFF) {
         if (w1 & 0xFFFFFF) dma(w0 >> 8 & 0xFFF, ((w0 & 0xFF) | 7) + 1, w1);
@@ -977,7 +1228,7 @@ static void movemem(uint32_t w0, uint32_t w1)
 }
 
 /* --- 05: carteles y particulas ------------------------------------------------------------------------------------ */
-static void billboard(const uint32_t *p)
+static PIECE void billboard(const uint32_t *p)
 {
     uint32_t k = (p[0] >> 5 & 0x7F8) / 40, vpw = D32(0x130);
     const DcVtx *v = &vtx[k & 31];
@@ -1002,7 +1253,35 @@ static void billboard(const uint32_t *p)
         rect(x - ox, y - oy, x + ox, y + oy, s0, t0_, s1, t1_, flip, 1, v->iw * DEPTH_K * z_epoch, 0xFFFFFFFF);
 }
 
-static void particles(const uint32_t *p)
+/* Color de las particulas en funcion de PRIM: afin por canal, salvo combinaciones raras. */
+static struct { int ok, l; Mode m; int base[4], gain[4]; uint32_t off; } pt;
+static void particle_material(void)
+{
+    static const uint32_t probe[3] = { 0xFFFFFFFF, 0, 0x80808080 };
+    uint32_t c[3], off[3], save = prim;
+    int i, k;
+    dirty |= DIRTY_COEF;
+    for (i = 2; i >= 0; i--) { /* termina con blanco: la cabecera depende de que el alfa de la textura cuente */
+        prim = probe[i];
+        dirty |= DIRTY_COEF;
+        compile(1, 0);
+        pt.l = pick_list();
+        set_pt_scale(pt.l);
+        c[i] = shade(&c1, 0xFFFFFFFF, 0, &off[i]);
+    }
+    prim = save;
+    dirty |= DIRTY_COEF;
+    pt.off = off[0];
+    pt.ok = !two && off[0] == off[1];
+    for (k = 0; k < 4; k++) {
+        int hi = c[0] >> (24 - 8 * k) & 255, lo = c[1] >> (24 - 8 * k) & 255, mid = c[2] >> (24 - 8 * k) & 255;
+        pt.base[k] = lo * 256; pt.gain[k] = (hi - lo) * 257 / 255;
+        if (abs(lo + (hi - lo) * 128 / 255 - mid) > 2) pt.ok = 0;
+    }
+    pt.m = (Mode){ PVR_DEPTHCMP_GEQUAL, !(om_l & 0x20), 0, 0 };
+}
+
+static PIECE void particles(const uint32_t *p)
 {
     uint32_t vpw = D32(0x130), mp = D32(0x5C8);
     float vx = vpw >> 17, vy = vpw >> 1 & 0x7FFF;
@@ -1011,50 +1290,100 @@ static void particles(const uint32_t *p)
     float ky = (float)(p[4] << 16 | (p[5] & 0xFFFF)) * (p[7] & 0xFFFF) * vy * (1 / 4294967296.0f);
     float sw = (float)((p[6] & 0xFFFF0000u) | mp >> 16) * (1 / 2097152.0f);
     float th = (float)(p[6] << 16 | (mp & 0xFFFF)) * (1 / 2097152.0f);
-    int count = p[0] >> 16 & 255, i, b;
-    uint32_t a = p[2];
+    float cx = vp[4] * RX, cy = vp[5] * RY, rx = 2 * fabsf(vp[0]) * RX, ry = 2 * fabsf(vp[1]) * RY;
+    float X0 = sc_x0 * RX, Y0 = sc_y0 * RY, X1 = sc_x1 * RX, Y1 = sc_y1 * RY, u0, v0_, u1, v1_, zk = DEPTH_K * z_epoch;
+    float hx = RX * 0.25f, hy = RY * 0.25f;
+    int count = p[0] >> 16 & 255, boxes = p[9] & 255, i, b, fast;
+    uint32_t a = p[2], tint[64];
+    uint8_t known[64];
     static DcVtx o[32] __attribute__((aligned(32)));
     if (maxx < 4) maxx = 4;
     if (maxy < 4) maxy = 4;
+    kx *= hx; ky *= hy; maxx *= hx; maxy *= hy;
+    if (boxes > 0x3D) boxes = 0x3D;
     use_mvp(0);
+    memset(known, 0, sizeof known);
+    particle_material();
+    if (!have_tex) return;
+    fast = pt.ok && (om_l & 0x10);
+    if (fast) {
+        header(pt.l, &pt.m, 1, c1.off, &t0);
+        mode_dirty = 1;
+    }
+    u0 = -0.5f * uv0[0] + uv0[1]; u1 = (sw - 0.5f) * uv0[0] + uv0[1];
+    v0_ = -0.5f * uv0[2] + uv0[3]; v1_ = (th - 0.5f) * uv0[2] + uv0[3];
     for (; count > 0; count--, a += 0x100) {
         const int16_t (*v)[4] = RAM(a);
         uint32_t mask = p[8];
-        for (b = 0; b < (int)(p[9] & 255) && b < 0x3D; b++) { /* cajas que ocultan */
+        for (b = 0; b < boxes; b++) { /* cajas que ocultan */
             const int16_t *lim = DP16(0xC28 + b * 16);
             for (i = 0; i < 32; i++)
                 if (v[i][0] >= lim[0] && v[i][0] < lim[4] && v[i][1] >= lim[1] && v[i][1] < lim[5]
                     && v[i][2] >= lim[2] && v[i][2] < lim[6]) mask &= ~(1u << i);
         }
         if (!mask) continue;
+        if (fast && !room(pt.l, 128)) return;
         dc_vtx_xform(o, v, 32);
-        for (i = 0; i < 32; i++) {
+        for (i = 0; mask; i++, mask >>= 1) {
             const uint8_t *raw = (const uint8_t *)v[i];
+            const DcVtx *q = &o[i];
             const uint16_t *sz;
-            float x, y, ox, oy;
-            uint32_t c;
-            if (!(mask >> i & 1) || o[i].nd <= NEAR_EPS || o[i].nd > 2 * o[i].w) continue;
-            x = o[i].sx / RX; y = o[i].sy / RY;
-            if (fabsf(x - vp[4]) > 2 * fabsf(vp[0]) || fabsf(y - vp[5]) > 2 * fabsf(vp[1])) continue;
+            float x, y, ox, oy, iw;
+            uint32_t c, k;
+            if (!(mask & 1) || q->nd <= NEAR_EPS || q->nd > 2 * q->w) continue;
+            x = q->sx; y = q->sy; iw = q->iw;
+            if (fabsf(x - cx) > rx || fabsf(y - cy) > ry) continue;
             sz = (const uint16_t *)(dmem + 0x480 + (raw[6] & 0xFE));
-            ox = kx * sz[0] * o[i].iw; oy = ky * sz[1] * o[i].iw;
-            ox = (ox < 4 ? 4 : ox > maxx ? maxx : ox) * 0.25f;
-            oy = (oy < 4 ? 4 : oy > maxy ? maxy : oy) * 0.25f;
-            c = *(uint32_t *)(dmem + 0x380 + (raw[7] & 0xFC)); /* bytes R G B A */
-            c = mul_rgba((c & 0xFF00FF00u) | (c & 0xFF) << 16 | (c >> 16 & 0xFF), p[3]);
-            c = c << 8 | c >> 24; /* ARGB -> RGBA */
+            ox = kx * sz[0] * iw; oy = ky * sz[1] * iw;
+            ox = ox < 4 * hx ? 4 * hx : ox > maxx ? maxx : ox;
+            oy = oy < 4 * hy ? 4 * hy : oy > maxy ? maxy : oy;
+            if (x + ox <= X0 || x - ox >= X1 || y + oy <= Y0 || y - oy >= Y1) continue;
+            k = raw[7] >> 2;
+            if (!known[k]) {
+                known[k] = 1;
+                c = *(uint32_t *)(dmem + 0x380 + k * 4); /* bytes R G B A */
+                c = mul_rgba((c & 0xFF00FF00u) | (c & 0xFF) << 16 | (c >> 16 & 0xFF), p[3]);
+                if (!fast) c = c << 8 | c >> 24; /* ARGB -> RGBA, como PRIM */
+                else
+                    c = (uint32_t)((pt.base[0] + pt.gain[0] * (int)(c >> 24)) >> 8) << 24
+                      | (uint32_t)((pt.base[1] + pt.gain[1] * (int)(c >> 16 & 255)) >> 8) << 16
+                      | (uint32_t)((pt.base[2] + pt.gain[2] * (int)(c >> 8 & 255)) >> 8) << 8
+                      | (uint32_t)((pt.base[3] + pt.gain[3] * (int)(c & 255)) >> 8);
+                tint[k] = c;
+            }
+            c = tint[k];
+            if (fast && x - ox >= X0 && x + ox <= X1 && y - oy >= Y0 && y + oy <= Y1) {
+                float z = iw * zk, xa = x - ox, xb = x + ox, ya = y - oy, yb = y + oy;
+                V *d = vnext(pt.l);
+                d->cmd = PVR_CMD_VERTEX; d->x = xa; d->y = ya; d->z = z; d->u = u0; d->v = v0_; d->argb = c; d->oargb = pt.off;
+                vdone(pt.l, d); d = vnext(pt.l);
+                d->cmd = PVR_CMD_VERTEX; d->x = xb; d->y = ya; d->z = z; d->u = u1; d->v = v0_; d->argb = c; d->oargb = pt.off;
+                vdone(pt.l, d); d = vnext(pt.l);
+                d->cmd = PVR_CMD_VERTEX; d->x = xa; d->y = yb; d->z = z; d->u = u0; d->v = v1_; d->argb = c; d->oargb = pt.off;
+                vdone(pt.l, d); d = vnext(pt.l);
+                d->cmd = PVR_CMD_VERTEX_EOL; d->x = xb; d->y = yb; d->z = z; d->u = u1; d->v = v1_; d->argb = c; d->oargb = pt.off;
+                vdone(pt.l, d);
+                dc_gfx_stats.verts += 4;
+                dc_gfx_stats.tris += 2;
+                continue;
+            }
+            if (fast) { /* a caballo del borde: por el camino general */
+                c = *(uint32_t *)(dmem + 0x380 + k * 4);
+                c = mul_rgba((c & 0xFF00FF00u) | (c & 0xFF) << 16 | (c >> 16 & 0xFF), p[3]);
+                c = c << 8 | c >> 24;
+            }
             if (c != prim) { prim = c; dirty |= DIRTY_COEF; }
             compile(1, 0);
-            if (!have_tex) return;
-            rect(x - ox, y - oy, x + ox, y + oy, -0.5f, -0.5f, sw - 0.5f, th - 0.5f, 0, 1,
-                 o[i].iw * DEPTH_K * z_epoch, 0xFFFFFFFF);
+            rect((x - ox) / RX, (y - oy) / RY, (x + ox) / RX, (y + oy) / RY, -0.5f, -0.5f, sw - 0.5f, th - 0.5f, 0, 1,
+                 iw * zk, 0xFFFFFFFF);
+            if (fast) header(pt.l, &pt.m, 1, c1.off, &t0);
         }
     }
 }
 
 /* 05:27: la fisica de las particulas la hace el RSP y vuelve a la RAM. */
 static uint32_t part_clock;
-static void particle_step(const uint32_t *p)
+static PIECE void particle_step(const uint32_t *p)
 {
     uint32_t live, dead = 0, dt = p[0] & 0xFFFF, M = p[5] & 0xFFFF, i;
     if ((p[3] & 0xFFFFFF) < 0x10000 || (p[2] & 0xFFFFFF) < 0x10000) return;
@@ -1133,22 +1462,14 @@ static const uint32_t *call(uint32_t a, const uint32_t *ret)
     return enter(a);
 }
 
-static void field(uint32_t w0, uint32_t w1)
+static PIECE void field(uint32_t w0, uint32_t w1)
 {
-    uint32_t k = w0 & 31, m = w0 >> 8 & 31, f = w0 >> 16 & 7, mask, *r = f == 0 ? &om_h : &om_l, v;
-    int off = 31 - (int)m - (int)k;
-    if (f != 0 && f != 4) return;
-    if (off < 0) { k = 31 - m; off = 0; }
-    mask = (k == 31 ? 0xFFFFFFFFu : (2u << k) - 1) << off;
-    v = (*r & ~mask) | (w1 & mask);
-    if (v == *r) return;
-    if ((v ^ *r) & (f ? ~0x3Fu : 0x00300000u)) dirty |= DIRTY_COEF;
-    if (!f && ((v ^ *r) & 0xF000)) dirty |= DIRTY_TEX; /* filtro y paleta */
-    *r = v;
-    mode_dirty = 1;
+    uint32_t mask = field_mask(w0), f = w0 >> 16 & 7;
+    if (f == 0) set_modes((om_h & ~mask) | (w1 & mask), om_l);
+    else if (f == 4) set_modes(om_h, (om_l & ~mask) | (w1 & mask));
 }
 
-static void moveword(uint32_t a, uint32_t w1)
+static PIECE void moveword(uint32_t a, uint32_t w1)
 {
     D32(a) = w1;
     if (a == 0x160) fog_mul = (int32_t)w1 * (1 / 256.0f);
@@ -1156,19 +1477,7 @@ static void moveword(uint32_t a, uint32_t w1)
     else if (a == 0x58C) pending = w1;
 }
 
-#define SET(var, val, bits) do { uint32_t v_ = (val); if (var != v_) { var = v_; dirty |= bits; mode_dirty = 1; } } while (0)
-
-static void loaded(uint32_t tm, int swap)
-{
-    int i;
-    for (i = 0; i < ntload && tload[i].tmem != tm; i++) ;
-    if (i == 16) i = 0;
-    else if (i == ntload) ntload++;
-    tload[i].tmem = tm; tload[i].addr = timg; tload[i].swap = swap;
-    dirty |= DIRTY_TEX;
-}
-
-static void walk(uint32_t dl)
+static PIECE void walk(uint32_t dl)
 {
     const uint32_t *p, *q;
     uint32_t w0, w1;
@@ -1183,8 +1492,7 @@ static void walk(uint32_t dl)
             if (op == 0xB4 || op == 0xBF || op == 0xE4 || op == 0xE5 || (op == 5 && (md == 0x15 || md == 0x24))) {
                 uint32_t a = pending;
                 pending = 0;
-                p = call(a, q);
-                continue;
+                if (!material(a)) { p = call(a, q); continue; }
             }
         }
         switch (w0 >> 24) {
@@ -1213,8 +1521,7 @@ static void walk(uint32_t dl)
             if (!depth) return;
             p = stk[depth--].ret;
             break;
-        case 0xB4: triangle(q, 1); p += w0 & 0x200 ? 6 : 2; break;
-        case 0xBF: triangle(q, 0); p += w0 & 0x200 ? 6 : 2; break;
+        case 0xB4: case 0xBF: p = triangles(q, stk[depth].end); break;
         case 0xB6: SET(geom, geom & w1, 0); break;
         case 0xB7: SET(geom, geom | w1, 0); break;
         case 0xB9: if ((w0 >> 23 & 1) == D32(0x11C)) field(w0, w1); break;
@@ -1233,22 +1540,11 @@ static void walk(uint32_t dl)
             mode_dirty = 1;
             break;
         case 0xEE: primz = w1; break;
-        case 0xF0: loaded(tiles[w1 >> 24 & 7].tmem, 0); break;
-        case 0xF3: loaded(tiles[w1 >> 24 & 7].tmem, (w1 & 0xFFF) == 0); break;
-        case 0xF2: {
-            struct Tile *t = &tiles[w1 >> 24 & 7];
-            t->sl = w0 >> 12 & 0xFFF; t->tl = w0 & 0xFFF; t->sh = w1 >> 12 & 0xFFF; t->th = w1 & 0xFFF;
-            dirty |= DIRTY_TEX;
+        case 0xF0: case 0xF2: case 0xF3: case 0xF5: case 0xFD:
+            tiles_live();
+            mat_cur = NULL;
+            tile_op(w0, w1);
             break;
-        }
-        case 0xF5: {
-            struct Tile *t = &tiles[w1 >> 24 & 7];
-            t->fmt = w0 >> 21 & 7; t->siz = w0 >> 19 & 3; t->line = w0 >> 9 & 0x1FF; t->tmem = w0 & 0x1FF;
-            t->pal = w1 >> 20 & 15; t->cmt = w1 >> 18 & 3; t->maskt = w1 >> 14 & 15; t->sht = w1 >> 10 & 15;
-            t->cms = w1 >> 8 & 3; t->masks = w1 >> 4 & 15; t->shs = w1 & 15;
-            dirty |= DIRTY_TEX;
-            break;
-        }
         case 0xF6: fillrect(w0, w1); break;
         case 0xF7: fillc = w1; break;
         case 0xF8: SET(fogc, w1, 0); break;
@@ -1256,7 +1552,6 @@ static void walk(uint32_t dl)
         case 0xFA: SET(prim, w1, DIRTY_COEF); primlod = w0 & 255; break;
         case 0xFB: SET(env, w1, DIRTY_COEF); break;
         case 0xFC: SET(cc0, w0 & 0xFFFFFF, DIRTY_COEF); SET(cc1, w1, DIRTY_COEF); break;
-        case 0xFD: timg = w1; break;
         case 0xFE: break;
         case 0xFF: cimg = w1; break;
         default: unhandled(w0); break;
@@ -1297,7 +1592,7 @@ void dc_gfx_submit(uint32_t dl)
     pending = 0; light_n = 0xFF; fmt37e = 0;
     lit[0] = 0xFFFFFFFF;
     geom = om_h = om_l = 0;
-    ntload = 0; cur_tile = 0;
+    ntload = 0; cur_tile = 0; mat_cur = NULL; tiles_stale = 0;
     xm_which = 0; dirty = DIRTY_COEF | DIRTY_TEX; mode_dirty = 1;
     RX = 640.0f / (coldtbl_ptr[0] > 0 ? coldtbl_ptr[0] : 320);
     RY = 480.0f / (coldtbl_ptr[1] > 0 ? coldtbl_ptr[1] : 240);
@@ -1315,18 +1610,22 @@ void dc_gfx_submit(uint32_t dl)
             pvr_prim(out[i].base, out[i].n * sizeof(V));
             pvr_list_finish();
         }
-    static unsigned long top_tris, top_cpu;
+    static unsigned long top_tris, top_cpu, sum_cpu;
+    static uint64_t since;
     if (dc_gfx_stats.tris > top_tris) top_tris = dc_gfx_stats.tris;
     pvr_scene_finish();
     dc_gfx_stats.us_walk = timer_us_gettime64() - b;
     if (dc_gfx_stats.us_walk > top_cpu) top_cpu = dc_gfx_stats.us_walk;
+    sum_cpu += dc_gfx_stats.us_walk;
     if (dc_gfx_frames++ % 300 == 0) {
         const DcGfxStats *s = &dc_gfx_stats;
-        printf("[gfx] cuadro %lu: %lu ordenes, %lu tri, %lu perdidos, sin textura %lu, subidas %lu, sin tratar %lu (%08lx), CPU %lu us, espera %lu us, VRAM libre %lu KB, monton libre %lu KB + %lu KB en huecos, tri max %lu, CPU max %lu us\n",
+        printf("[gfx] cuadro %lu: %lu ordenes, %lu tri, %lu perdidos, sin textura %lu, subidas %lu, sin tratar %lu (%08lx), CPU %lu us, espera %lu us, VRAM libre %lu KB, monton libre %lu KB + %lu KB en huecos, tri max %lu, CPU max %lu us; medias: cuadro %lu us, dibujo %lu us\n",
                dc_gfx_frames, s->cmds, s->tris, s->dropped, s->tex_missing, s->tex_uploads, s->unhandled, dc_gfx_unhandled[0],
                s->us_walk, s->us_wait, (unsigned long)pvr_mem_available() / 1024,
-               (0x8cff0000u - (unsigned long)sbrk(0)) / 1024, (unsigned long)mallinfo().fordblks / 1024, top_tris, top_cpu); /* 64 KB de pila arriba */
-        top_tris = top_cpu = 0;
+               (0x8cff0000u - (unsigned long)sbrk(0)) / 1024, (unsigned long)mallinfo().fordblks / 1024, top_tris, top_cpu,
+               (unsigned long)(b - since) / 300, sum_cpu / 300); /* 64 KB de pila arriba */
+        top_tris = top_cpu = sum_cpu = 0;
+        since = b;
     }
 }
 

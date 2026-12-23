@@ -17,6 +17,11 @@ extern void boot_config_zero_and_aux_pump_spawn(void);
 extern uint32_t boot_type_flag_w, osTvType; /* osMemSize y region que deja el cargador de la N64 */
 extern uint8_t dc_arena[]; /* 0x80081d50 .. 4 MB en la N64 */
 
+#ifndef IJIM_LEVEL
+#define IJIM_LEVEL -1
+#endif
+int dc_start_level = IJIM_LEVEL; /* -1: juego normal; si no, entra directo a ese nivel (30_nivel.patch) */
+
 /* Avisa si el juego deja de presentar cuadros. */
 static void *dc_watch(void *arg)
 {
@@ -71,6 +76,10 @@ int main(void)
 #ifdef IJIM_STRICT
     mmu_init_basic(); /* nada en P0: el juego vive en P1 */
     printf("[ijim] MMU encendida\n");
+#endif
+#ifdef IJIM_PROF
+    extern void dc_prof_start(void);
+    dc_prof_start();
 #endif
     boot_config_zero_and_aux_pump_spawn(); /* no vuelve */
     return 0;

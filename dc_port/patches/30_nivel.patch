@@ -1,0 +1,17 @@
+--- a/main/sys/engine_boot_main.c
++++ b/main/sys/engine_boot_main.c
+@@ -72,6 +72,14 @@
+     boot_pre_async_load_noop();
+     eeprom_save_boot_init();
+     save_slot_new_game_init(0, (s32)(&g_engine_dbg_tag_str));
++    {
++        extern int dc_start_level; /* DC: nivel directo, para pruebas */
++        if (dc_start_level >= 0) {
++            mode_cell_ptr = dc_start_level;
++            pak_packet_cells_reset();
++            goto enter_worldsnap_play;
++        }
++    }
+ 
+     loop_1:
+     while (1) {

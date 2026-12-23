@@ -1,0 +1,10 @@
+--- a/overlay/gfx/scene_mutex_dyn_task.c
++++ b/overlay/gfx/scene_mutex_dyn_task.c
+@@ -207,6 +207,7 @@
+             }
+         }
+         osSendMesg(F5_PTR(void, st->mesg_q), 0, 0);
++        { extern void dc_snd_wait(void); dc_snd_wait(); } /* DC: en vez de girar en vacio */
+     }
+ 
+ done:

@@ -15,6 +15,8 @@
 #include "dc_os.h"
 #include "dc_save.h"
 
+extern void arch_panic(const char *msg) __attribute__((noreturn));
+
 typedef struct GuestThread { /* OSThread, createthread.c */
     struct GuestThread *next;
     int32_t priority;

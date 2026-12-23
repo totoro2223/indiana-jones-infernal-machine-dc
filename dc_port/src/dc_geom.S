@@ -5,6 +5,11 @@
     .balign 32
     .globl _dc_vtx_xform
 _dc_vtx_xform:
+    mova    xform_lim,r0
+    fmov.s  @r0+,fr8            ! 640
+    fmov.s  @r0+,fr9            ! 480
+    fmov.s  @r0,fr10            ! NEAR_EPS
+    fldi0   fr11
     mov.w   @r5+,r0
     mov.w   @r5+,r1
     mov.w   @r5+,r2
@@ -19,16 +24,33 @@ _dc_vtx_xform:
     float   fpul,fr2
     mov.w   @r5+,r2
     fldi1   fr3
-    add     #28,r4
+    add     #32,r4
     dt      r6
+    movt    r7
     ftrv    xmtrx,fv0
+    mov     #0,r3               ! marcas: 1 izq 2 der 4 arriba 8 abajo 16 delante del plano cercano
     fmov    fr3,fr4
     fmul    fr4,fr4
+    fmov    fr3,fr5
+    fmul    fr8,fr5             ! 640 w
+    fmov    fr3,fr6
+    fmul    fr9,fr6             ! 480 w
     fsrra   fr4                 ! 1 / |w|
+    fcmp/gt fr2,fr10
+    rotcl   r3
+    fcmp/gt fr6,fr1
+    rotcl   r3
+    fcmp/gt fr1,fr11
+    rotcl   r3
+    fcmp/gt fr5,fr0
+    rotcl   r3
+    fcmp/gt fr0,fr11
+    rotcl   r3
     fmov    fr0,fr5
     fmov    fr1,fr6
     fmul    fr4,fr5
     fmul    fr4,fr6
+    mov.l   r3,@-r4
     fmov.s  fr4,@-r4
     fmov.s  fr6,@-r4
     fmov.s  fr5,@-r4
@@ -36,10 +58,14 @@ _dc_vtx_xform:
     fmov.s  fr2,@-r4
     fmov.s  fr1,@-r4
     fmov.s  fr0,@-r4
-    bf/s    1b
+    tst     r7,r7
+    bt/s    1b
     add     #32,r4
     rts
     nop
+    .balign 4
+xform_lim:
+    .float  640, 480, 1e-4
 
     .macro  LOAD_LIGHT          ! fv4 = direccion o posicion y 0; fr8..fr10 color; fr11 pendiente
     fmov.s  @r7+,fr4
