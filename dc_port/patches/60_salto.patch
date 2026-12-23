@@ -1,0 +1,17 @@
+--- a/main/sys/engine_boot_main.c
++++ b/main/sys/engine_boot_main.c
+@@ -57,6 +57,14 @@
+ extern s32 drive_ring_active_slot;
+ extern void sample_frame_time_ratios(f32 *);
+ extern u8 g_boot_display_mode_override;
++
++/* DC: fin de nivel a pedido, para pruebas (dc_save.c) */
++void dc_next_level(void)
++{
++    extern void arm_poll_timer(f32 arg0);
++    g_engine_game_state.mode_advance_flag = 1;
++    arm_poll_timer(0.6f);
++}
+ 
+ void engine_game_main(s32 *bootArg)
+ {

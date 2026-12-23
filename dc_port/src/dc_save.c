@@ -293,6 +293,9 @@ FILE *dc_quicksave_open(void)
     return f;
 }
 
+extern int dc_start_level;
+void dc_next_level(void);
+
 void dc_save_poll(void)
 {
     static uint32_t was;
@@ -303,13 +306,15 @@ void dc_save_poll(void)
     int rc = 0;
 
     if (st && st->ltrig > 128 && st->rtrig > 128)
-        now = st->buttons & (CONT_START | CONT_DPAD_DOWN);
+        now = st->buttons & (CONT_START | CONT_DPAD_DOWN | CONT_DPAD_RIGHT);
     hit = now & ~was;
     was = now;
     if (hit & CONT_START)
         rc = pc_worldsnap_request_save("vmu", 0, err, sizeof(err));
     else if (hit & CONT_DPAD_DOWN)
         rc = pc_worldsnap_request_load("vmu", 0, err, sizeof(err));
+    else if ((hit & CONT_DPAD_RIGHT) && dc_start_level >= 0 && pc_worldsnap_in_gameplay())
+        dc_next_level(); /* solo en pruebas */
     if (rc)
         pc_savestate_post_result(1, err);
 }
