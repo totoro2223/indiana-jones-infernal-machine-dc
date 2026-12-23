@@ -18,6 +18,8 @@
 #include "dc_geom.h"
 #include "dc_gfx.h"
 #include "dc_ui.h"
+#include "dc_shadow.h"
+#include "dc_bump.h"
 
 DcGfxStats dc_gfx_stats;
 uint32_t dc_gfx_unhandled[8];
@@ -701,6 +703,21 @@ static PIECE void draw_poly(const CV *cv, int n)
     set_pt_scale(l);
     /* {1,0,2,3} es la tira de (a,b,c)(a,c,d) */
     draw_pass(l, &m, &c1, &t0, uv0, cv, n, strip[n], zk);
+    if (dc_shadow_live && l == L_OP && seen3d) {
+        float p[6][3];
+        for (int i = 0; i < n; i++) { p[i][0] = cv[i].x; p[i][1] = cv[i].y; p[i][2] = cv[i].w; }
+        dc_shadow_poly((const float (*)[3])p, n, zk);
+        xm_which = 0;
+    }
+    if (dc_bump_live && l == L_OP && !dc_shadow_kind && have_tex && t0.bump) {
+        float p[6][3], uv[6][2];
+        for (int i = 0; i < n; i++) {
+            const CV *q = &cv[strip[n][i]];
+            p[i][0] = q->x; p[i][1] = q->y; p[i][2] = q->w;
+            uv[i][0] = q->s * uv0[0] + uv0[1]; uv[i][1] = q->t * uv0[2] + uv0[3];
+        }
+        dc_bump_poly((const float (*)[3])p, (const float (*)[2])uv, n, zk, &t0);
+    }
     dc_gfx_stats.tris += n - 2;
     if (two) {
         m.pass2 = 1;
@@ -805,7 +822,7 @@ static PIECE const uint32_t *triangles(const uint32_t *p, const uint32_t *end)
     static float mk;
     static uint32_t col_and, col_or; /* atajo: color = luz & col_and | col_or; col_and = 0: no hay */
     float su, sv, ou, ov;
-    int l, tex, fog;
+    int l, tex, fog, recv, bump;
     V *o, *lim;            /* ultimo escrito y tope; o avanza a (o + step) ^ flip: cola o memoria */
     uint32_t step, flip;
     if (!vert[0]) { memset(vert, 255, sizeof vert); for (int i = 0; i < 32; i++) vert[0xC0 + i * 5] = i; }
@@ -828,6 +845,9 @@ again:
     }
     l = ml;
     fog = fog_mode == 1 || (geom & 0x10000);
+    bump = dc_bump_live && !dc_shadow_kind && l == L_OP && tex && have_tex && t0.bump;
+    recv = 0;
+    if (dc_shadow_live && !dc_shadow_kind && l == L_OP) { recv = dc_shadow_batch(vtx); xm_which = 0; }
     su = uv0[0] * (1 / 32.0f); sv = uv0[2] * (1 / 32.0f); ou = uv0[1]; ov = uv0[3];
     if (l == L_OP) { o = (V *)pvr_dr_addr; lim = (V *)~0u; step = 0; flip = 32; }
     else { o = out[l].base + (int)out[l].n - 1; lim = out[l].base + out[l].max - 7; step = 32; flip = 0; }
@@ -859,6 +879,10 @@ again:
         const DcVtx *v0 = &vtx[k0], *v1 = &vtx[k1], *v2 = &vtx[k2], *v3 = v2;
         if (quad) { k3 = vert[w3 >> 3 & 511]; v3 = &vtx[k3]; }
         if ((k0 | k1 | k2 | k3) > 31) goto next;
+        if (dc_shadow_kind) {
+            dc_shadow_tri(vtx, (const uint8_t[4]){ k0, k1, k2, k3 }, 3 + quad, 0);
+            xm_which = 0;
+        }
         all = v0->out & v1->out & v2->out & v3->out;
         any = v0->out | v1->out | v2->out | v3->out;
         if (all) goto next;
@@ -887,6 +911,21 @@ again:
         }
         dc_gfx_stats.verts += 3 + quad;
         dc_gfx_stats.tris += 1 + quad;
+        if (recv) {
+            dc_shadow_tri(vtx, (const uint8_t[4]){ k0, k1, k2, k3 }, 3 + quad, mk);
+        }
+        if (bump) {
+            const DcVtx *q[4] = { v0, v1, v2, v3 };
+            const uint8_t *od = quad ? (const uint8_t *)"\1\0\2\3" : (const uint8_t *)"\0\1\2";
+            float pp[4][3], uv[4][2];
+            for (int i = 0; i < 3 + quad; i++) {
+                const DcVtx *a = q[od[i]];
+                uint32_t st = p[4 + od[i]];
+                pp[i][0] = a->x; pp[i][1] = a->y; pp[i][2] = a->w;
+                uv[i][0] = (int16_t)(st >> 16) * su + ou; uv[i][1] = (int16_t)st * sv + ov;
+            }
+            dc_bump_poly((const float (*)[3])pp, (const float (*)[2])uv, 3 + quad, mk, &t0);
+        }
     next:
         p += tex ? 8 : 4;
         if (p >= end || (p[0] >> 24 != 0xB4 && p[0] >> 24 != 0xBF)) { FLUSH(); return p; }
@@ -1071,6 +1110,7 @@ static PIECE void load_vtx(uint32_t w0, uint32_t w1)
     use_mvp(1);
     dc_vtx_xform(vtx, src, n);
     RESHADE();
+    dc_shadow_dirty();
 }
 
 /* 05:18, piel de dos huesos: los vertices marcados se transforman con la segunda matriz. */
@@ -1081,6 +1121,7 @@ static void gen_vertices(uint32_t mask)
     set_xmtrx(mtx2, 0, 0, 0);
     xm_which = 2;
     RESHADE();
+    dc_shadow_dirty();
     while (mask >> i) {
         if (!(mask >> i & 1)) { i++; continue; }
         for (n = 1; i + n < 32 && (mask >> (i + n) & 1); n++) ;
@@ -1528,7 +1569,8 @@ static PIECE void walk(uint32_t dl)
             D32(0xFD8) = (w1 & 0xFFFFFF) >= 0x10000 ? *(uint32_t *)RAM(w1) : 0;
             D32(0xFDC) = w0 & 0x1FF;
             break;
-        case 0x00: case 0x03: case 0x04: case 0xBD: break;
+        case 0x03: if (w0 == 0x03DC0000) { dc_shadow_tag(w1, vp, RX, RY); dc_bump_tag(w1, vp, RX, RY); } break;
+        case 0x00: case 0x04: case 0xBD: break;
         case 0x05:
             switch (w1 & 0x3F) {
             case 0x15: billboard(q); p += 6; break;
@@ -1603,7 +1645,8 @@ volatile uint32_t dc_gfx_frames;
 void dc_gfx_submit(uint32_t dl)
 {
     uint64_t a, b;
-    int i;
+    int i, nsh, nbp;
+    void *sh, *bp;
 
     memset(&dc_gfx_stats, 0, sizeof dc_gfx_stats);
     dc_tex_frame();
@@ -1626,15 +1669,21 @@ void dc_gfx_submit(uint32_t dl)
     z_epoch = 1; z_2d = 1; seen3d = 0;
     for (i = 0; i < L_N; i++) { out[i].n = 0; out[i].hdr[0] = 0; out[i].clip = 0; }
 
+    dc_shadow_begin();
+    dc_bump_begin();
     pvr_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
     walk(dl);
     pvr_list_finish();
     out[L_TR].n += dc_ui_cells(out[L_TR].base + out[L_TR].n, TR_MAX - out[L_TR].n);
+    nsh = dc_shadow_end(&sh);
+    nbp = dc_bump_end(&bp);
     for (i = L_PT; i <= L_TR; i++)
-        if (out[i].n) {
+        if (out[i].n || (i == L_TR && nsh + nbp)) {
             pvr_list_begin(list_id[i]);
-            pvr_prim(out[i].base, out[i].n * sizeof(V));
+            if (i == L_TR && nbp) pvr_prim(bp, nbp * sizeof(V));
+            if (i == L_TR && nsh) pvr_prim(sh, nsh * sizeof(V));
+            if (out[i].n) pvr_prim(out[i].base, out[i].n * sizeof(V));
             pvr_list_finish();
         }
     static unsigned long top_tris, top_cpu, sum_cpu;

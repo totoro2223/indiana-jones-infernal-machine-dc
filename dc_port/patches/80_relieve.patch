@@ -1,0 +1,12 @@
+--- a/overlay/fx/particle_world.c
++++ b/overlay/fx/particle_world.c
+@@ -808,7 +808,9 @@
+ } EntryPoolWorldRec;
+ 
+ void entry_pool_light_shadow_update(EntryPoolWorldRec *world_rec) {
++    extern void dc_bump_lights(const void *entries, int n); /* DC: antorchas, disparos... para el relieve */
+     s32 i;
++    dc_bump_lights(((Rs3dLoWorldGlowTable *)world_rec)->entries, ((Rs3dLoWorldGlowTable *)world_rec)->count);
+     for (i = 0; i < world_rec->count; i++) {
+         SithThing *chunk_ptr;
+         SithShadowNodeHdr *chunk_hdr;

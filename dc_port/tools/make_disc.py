@@ -42,6 +42,18 @@ class Source:
         self.cart, self.tex, self.samp = get('CART.BIN'), get('TEX.BIN'), get('SAMP.BIN')
         self.voice = os.path.join(data, 'VOICE.BIN')
         self.dirs = [get(n) for n in ('TEX.DIR', 'SAMP.DIR', 'VOICE.DIR', 'SAMP.LVL')]
+        # El relieve va pegado a su textura; TEX.DIR lleva en off (que en el disco no sirve) sus bits de formato y sus bytes.
+        self.where = list(struct.iter_unpack('<8I', self.dirs[0][16:]))
+        bump, bdir = get('BUMP.BIN'), list(struct.iter_unpack('<3I', get('BUMP.DIR')[16:]))
+        self.bump, tdir = [bump[o:o + s] for o, s, _ in bdir], bytearray(self.dirs[0])
+        for i, (_, size, pvr) in enumerate(bdir):
+            if size and self.where[i][1]:
+                assert size % 32 == 0
+                struct.pack_into('<II', tdir, 16 + i * 32, pvr | size, (self.where[i][1] + 31 & ~31) + size)
+            else:
+                self.bump[i] = b''
+                struct.pack_into('<I', tdir, 16 + i * 32, 0)
+        self.dirs[0] = bytes(tdir)
         self.ui, self.uidir = get('UI.BIN'), get('UI.DIR')
         self.ui_resident = struct.unpack_from('<I', self.uidir, 12)[0]
         self.files, self.sizes = {}, {}
@@ -68,8 +80,8 @@ class Source:
         return data if len(data) == self.sizes[name] else zlib.decompress(data)
 
     def texture(self, i):
-        off, size = struct.unpack_from('<II', self.dirs[0], 16 + i * 32)
-        return self.tex[off:off + size]
+        off, size = self.where[i][:2]
+        return pad(self.tex[off:off + size], 32) + self.bump[i]
 
     def tex_size(self, i):
         return struct.unpack_from('<I', self.dirs[0], 16 + i * 32 + 4)[0]

@@ -1,0 +1,103 @@
+--- a/main/gfx/dl_renderer.c
++++ b/main/gfx/dl_renderer.c
+@@ -1036,6 +1036,21 @@
+ } StampNode;
+ 
+ 
++/* DC: sombras proyectadas (dc_shadow.c): avisa al dibujador de quien es lo que sigue */
++#define DC_TAG(v) \
++    { \
++        u32 _t = (v); \
++        if (_t != dc_tag) { \
++            DL_CHECK_N(0); \
++            { Gfx *_p = F5_PTR_POSTINC(dl_write_cursor_ptr, Gfx); _p->words.dl_cmd_word = 0x03DC0000U; _p->words.dl_arg_word = _t; } \
++            dc_tag = _t; \
++        } \
++    }
++static u32 dc_tag;
++extern int dc_shadow_of(u32 desc);
++extern void dc_shadow_view(s32 seg, const f32 *view, const f32 *proj);
++extern u32 g_sithRender_pActiveCameraCtx;
++
+ void dl_frame_consume(void) {
+     s32 lane;
+     DisplayListChunk *chunk;
+@@ -1090,6 +1105,8 @@
+             u16 bound;
+ 
+             rec_idx = dl_seg_record_table[seg_idx].rec_start;
++            dc_tag = ~0U;
++            DC_TAG(0x100 | (u8)seg_idx);
+             DL_CHECK_N(0);
+             { Gfx *p = F5_PTR_POSTINC(dl_write_cursor_ptr, Gfx); p->words.dl_cmd_word = 0x06000000U; p->words.dl_arg_word = g_dl_seg_records[rec_idx].dl_start_addr - 8; }
+ 
+@@ -1132,6 +1149,7 @@
+                         { Gfx *p = F5_PTR_POSTINC(dl_write_cursor_ptr, Gfx); p->words.dl_cmd_word = 0x010E403FU; mtx_slot_cache_b_w = node->mtx_b; p->words.dl_arg_word = mtx_slot_cache_b_w & 0xFFFFFF; }
+                     }
+                     desc = F5_PTR(SegDesc, node->desc);
++                    DC_TAG(dc_shadow_of(node->desc));
+                     if (desc->render_flags & 0x1000) {
+                         if (state_a == 0) {
+                             DL_CHECK_N(0);
+@@ -1224,6 +1242,7 @@
+                 { Gfx *p = F5_PTR_POSTINC(dl_write_cursor_ptr, Gfx); p->words.dl_cmd_word = 0xBC00011CU; p->words.dl_arg_word = 0; }
+             }
+ 
++            DC_TAG(0);
+             inner_idx = dl_seg_record_table[seg_idx].b_start;
+             if (inner_idx < dl_seg_record_table[seg_idx].b_end) {
+                 do {
+@@ -1283,6 +1302,7 @@
+     }
+ 
+     desc = F5_PTR(SegDesc, g_dl_seg_records[rec_idx].desc);
++    DC_TAG(dc_shadow_of(g_dl_seg_records[rec_idx].desc));
+     if ((desc->render_flags & 0x1000) && *state_a == 0) {
+         DL_CHECK_N(0);
+         {
+@@ -1836,6 +1856,7 @@
+         pCamArg->near_z,
+         pCamArg->far_z
+     );
++    if ((u32)pCamArg == g_sithRender_pActiveCameraCtx) dc_shadow_view(dl_segment_count, (const f32 *)pCamArg->mtx, matrix_scale_diagonal_block.matrix);
+ 
+     {
+         g_dl_persp_z_coef = matrix_scale_diagonal_block.matrix[2][2];
+--- a/overlay/fx/thing_shadow.c
++++ b/overlay/fx/thing_shadow.c
+@@ -576,6 +576,25 @@
+ /* --- member 6: thing_shadow_update --- */
+ 
+ 
++/* DC: silueta proyectada (dc_shadow.c) en vez de la mancha. 0 = que siga con la original */
++static s32 dc_soft_shadow(SithThing *pThing, Rs3dLoThingShadowUpdateArg *pShadowList) {
++    extern int dc_shadow_thing(const f32 *pos, f32 half, const f32 *room, int max, f32 alpha, u32 parts, int nparts);
++    Rs3dLoGroupRec *grp = F5_PTR(Rs3dLoGroupRec, pThing->render_group);
++    WorldMeshMgr *mgr = (WorldMeshMgr *)((WorldCtx *)world_ptr)->mesh_mgr;
++    f32 room[4];
++    s32 n;
++    if (grp == 0 || pThing->alpha == 0 || pThing->shadowAlpha == 0) return 0;
++    if (pShadowList != 0) { /* la luz de la sala: hacia donde esta, ya suavizada */
++        Rs3dLoOutRec *e = (Rs3dLoOutRec *)pShadowList;
++        f32 x = e->src_pos_vec_f5_vec3f.x - pThing->pos.x, y = e->src_pos_vec_f5_vec3f.y - pThing->pos.y, z = e->src_pos_vec_f5_vec3f.z - pThing->pos.z;
++        room[0] = e->blend_delta_vec_x.x; room[1] = e->blend_delta_vec_x.y; room[2] = e->blend_delta_vec_x.z;
++        room[3] = e->dir_light_mode ? 0.0f : sqrtf(x * x + y * y + z * z);
++    }
++    n = *(u16 *)(F5_PTR(u8, mgr->base) + F5_PTR(u16, mgr->indices)[(u16)grp->idx]) & 0x3F;
++    return dc_shadow_thing(&pThing->pos.x, sithPhysics_GetThingHeight(pThing) * 1.25f, pShadowList != 0 ? room : 0, pShadowList != 0 ? 2 : 1,
++                           pThing->alpha * pThing->shadowAlpha * (1.0f / 65025.0f), grp->entries, n);
++}
++
+ void thing_shadow_update(SithThing *pThing, Rs3dLoThingShadowUpdateArg *pShadowList) {
+     f32 scores[16];
+     F5Vec3fPadded pos;
+@@ -586,6 +605,9 @@
+         return;
+     }
+     if (pThing->alpha == 0 || pThing->shadowAlpha == 0) {
++        return;
++    }
++    if (dc_soft_shadow(pThing, pShadowList)) {
+         return;
+     }
+     node = F5_PTR(Rs3dLoShadowLinkSub, pThing->pShadowNodes);

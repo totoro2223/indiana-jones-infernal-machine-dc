@@ -36,6 +36,7 @@ static inline int dc_tex_tag_id(const uint32_t *p)
 }
 
 typedef struct {
+    uint32_t bump;     /* lo mismo para su relieve; 0 = no tiene */
     uint32_t mode3;    /* palabra de control del PVR con la direccion */
     uint8_t us, vs;    /* tamano para la cabecera (0 = 8 ... 7 = 1024) */
     uint8_t alpha;     /* 0 opaca, 1 recorte, 2 alfa de la textura */

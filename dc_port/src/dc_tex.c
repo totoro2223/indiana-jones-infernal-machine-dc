@@ -9,6 +9,7 @@
 
 #pragma weak dc_data_table /* hasta que este dc_data.c */
 
+/* off: en las de nivel, el relieve que va detras: formato (bits 29 a 31) y bytes */
 typedef struct { uint32_t off, size, pvr, flags; uint16_t w, h, nw, nh; uint32_t w0, w1; } Dir;
 
 static const Dir *g_dir;
@@ -150,12 +151,16 @@ void dc_tex_put(int id, const void *data, uint32_t size)
     pvr_txr_load(data, g_lvl[id], (size + 31) & ~31);
 }
 
+#define BUMP_BYTES 0x1FFFFFFF
+
 int dc_tex_level(int id, DcTex *out)
 {
     const Dir *d;
     if (!g_dir || (uint32_t)id >= g_ndir || !g_lvl[id]) return 0;
     d = &g_dir[id];
     out->mode3 = d->pvr | to_pvr_txr_ptr(g_lvl[id]);
+    out->bump = !d->off ? 0 : (d->off & ~BUMP_BYTES) | PVR_TXRFMT_BUMP
+              | to_pvr_txr_ptr((uint8_t *)g_lvl[id] + d->size - (d->off & BUMP_BYTES));
     out->us = log2sz(d->w);
     out->vs = log2sz(d->h);
     out->alpha = d->flags & 3;
