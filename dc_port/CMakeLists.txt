@@ -83,3 +83,7 @@ option(IJIM_SELFTEST "Autopruebas de VMU, ASM y planificador en vez del juego" O
 if(IJIM_SELFTEST)
   target_compile_definitions(base PRIVATE IJIM_SELFTEST=1)
 endif()
+option(IJIM_STRICT "MMU encendida: un puntero nulo falla en vez de leer la BIOS" OFF)
+if(IJIM_STRICT)
+  target_compile_definitions(base PRIVATE IJIM_STRICT=1)
+endif()

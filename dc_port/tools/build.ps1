@@ -1,5 +1,5 @@
 # Compila dc_port\build\ijim_dc.elf y arma el disco de prueba ijim_dc.cdi.
-param([string]$Sdk = 'D:\DreamSDK', [int]$Jobs = 2)
+param([string]$Sdk = 'D:\DreamSDK', [int]$Jobs = 2, [string[]]$Options = @())
 $ErrorActionPreference = 'Stop'
 $src = (Resolve-Path "$PSScriptRoot\..").Path
 $dc = "$Sdk\opt\toolchains\dc"
@@ -10,7 +10,7 @@ $env:PYTHONDONTWRITEBYTECODE = '1'
 $py = (Get-Command python -All | Where-Object Source -notlike "$Sdk*" | Select-Object -First 1).Source
 function Invoke-Tool($exe) { & $exe @args; if ($LASTEXITCODE) { throw "$exe fallo ($LASTEXITCODE)" } }
 
-Invoke-Tool cmake -S $src -B "$src\build" -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$src\cmake\dreamcast.cmake" -DCMAKE_BUILD_TYPE= "-DPython3_EXECUTABLE=$py"
+Invoke-Tool cmake -S $src -B "$src\build" -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$src\cmake\dreamcast.cmake" -DCMAKE_BUILD_TYPE= "-DPython3_EXECUTABLE=$py" @Options
 Invoke-Tool cmake --build "$src\build" -j $Jobs
 $rom = "$src\..\..\rom\ijim_usa.z64"
 if (Test-Path $rom) {

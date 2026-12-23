@@ -243,7 +243,9 @@ static void level_layout(Level *l)
     len = PAD32(l->size);
     if (l->preload) { /* solo objetos enteros */
         uint32_t end = l->pos;
-        for (i = 0; i < l->count[0] + l->count[1] && end + item_size(l, i) - body <= room; i++)
+        /* lo que comparte con el nivel anterior solo hace falta si no se viene de el */
+        int n = l->level && g_cur.level == l->level - 1 ? l->count[0] + l->count[1] : l->total;
+        for (i = 0; i < n && end + item_size(l, i) - body <= room; i++)
             end += item_size(l, i);
         l->assets_len = end - l->pos;
         len = end - body;
@@ -432,6 +434,17 @@ static void level_want(int n)
     level_start(n, 0, 0);
 }
 
+/* El nivel que probablemente se pida despues: el que sigue o, en las demos, la demo siguiente. */
+static int next_level(void)
+{
+    extern uint8_t engine_game_table[9], title_timeout_flag;
+    extern uint32_t g_engine_attract_cycle_offset, engine_game_count;
+    int n = g_cur.level + 1;
+    if (title_timeout_flag)
+        n = engine_game_count < 2 ? engine_game_table[(g_engine_attract_cycle_offset + engine_game_count + 1) % 9] : 0;
+    return n < LEVELS && n != g_cur.level ? n : -1;
+}
+
 int dc_data_want(uint32_t off)
 {
     int n = level_of(off);
@@ -454,8 +467,8 @@ void dc_data_poll(void)
         printf("[disco] nivel %d listo; el juego espero %lu ms\n", g_cur.level, (unsigned long)(timer_ms_gettime64() - g_wanted));
         g_wanted = 0;
     }
-    if (g_cur.level >= 0 && g_next.level < 0 && g_cur.level + 1 < LEVELS)
-        level_start(g_cur.level + 1, 1, !g_cur.side);
+    if (g_cur.level >= 0 && g_next.level < 0 && next_level() >= 0)
+        level_start(next_level(), 1, !g_cur.side);
 }
 
 int dc_data_init(void)

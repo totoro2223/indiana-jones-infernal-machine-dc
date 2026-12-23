@@ -1,4 +1,7 @@
 #include <kos.h>
+#ifdef IJIM_STRICT
+#include <arch/mmu.h>
+#endif
 
 #include "dc_data.h"
 #include "dc_os.h"
@@ -41,6 +44,10 @@ int main(void)
         extern void *dc_watch(void *);
         thd_create(1, dc_watch, NULL);
     }
+#ifdef IJIM_STRICT
+    mmu_init_basic(); /* nada en P0: el juego vive en P1 */
+    printf("[ijim] MMU encendida\n");
+#endif
     boot_config_zero_and_aux_pump_spawn(); /* no vuelve */
     return 0;
 }
