@@ -1,0 +1,91 @@
+--- a/main/gfx/vi_fb_mode.c
++++ b/main/gfx/vi_fb_mode.c
+@@ -389,6 +389,24 @@
+ /* --- member 2: frame_record_table_scan --- */
+ 
+ 
++/* DC: el cuadro terminado ya esta en manos del PVR, que lo muestra solo: el bufer anterior queda libre al
++ * momento. Aqui solo se cuida el ritmo, contra un calendario: un cuadro largo no pierde un barrido entero. */
++extern u32 dc_vblank_count(void);
++static s32 dc_frame_present(s32 i) {
++    static u32 due;
++    u32 now = dc_vblank_count();
++    s32 j;
++    if ((s32)(now - due) < 0) return 0;
++    due += vi_frame_record_table.flags[i];
++    if ((s32)(now - due) > 0) due = now;
++    for (j = 0; j < vi_frame_record_table.count; j++) {
++        if (vi_frame_record_table.states[j] == 5) vi_frame_record_table.states[j] = 0;
++    }
++    vi_frame_record_table.states[i] = 5;
++    vi_frame_record_table.limit = 0;
++    return 1;
++}
++
+ void frame_record_table_scan(u8 val) {
+     s32 i;
+     vi_mutex_acquire();
+@@ -396,22 +414,14 @@
+         if (vi_frame_record_table.states[i] == 2) {
+             s32 j;
+             vi_frame_record_table.flags[i] = (val == 0xFF) ? vi_frame_record_table.def_val : val;
+-            for (j = 0; j < vi_frame_record_table.count; j++) {
+-                if (vi_frame_record_table.states[j] == 5) {
+-                    if (vi_frame_record_table.limit < vi_frame_record_table.flags[j] - 1) {
+-                        vi_frame_record_table.states[i] = 3;
+-                        vi_frame_record_table.counters[i] = 0;
+-                        goto done;
+-                    }
+-                    break;
+-                }
+-            }
+-            osViSwapBuffer(vi_frame_record_table.addrs[i]);
+-            vi_frame_record_table.states[i] = 4;
++            (void)j;
++            if (!dc_frame_present(i)) {
++                vi_frame_record_table.states[i] = 3;
++                vi_frame_record_table.counters[i] = 0;
++            }
+             break;
+         }
+     }
+-done:
+     sync_release_pair_post_b();
+ }
+ 
+@@ -502,19 +512,7 @@
+             }
+         }
+ 
+-        if (best != -1) {
+-            for (j = 0; j < vi_frame_record_table.count; j++) {
+-                if (vi_frame_record_table.states[j] == 5) {
+-                    if (vi_frame_record_table.limit < vi_frame_record_table.flags[j] - 1) {
+-                        goto skip_swap;
+-                    }
+-                    break;
+-                }
+-            }
+-            vi_frame_record_table.states[best] = 4;
+-            osViSwapBuffer(vi_frame_record_table.addrs[best]);
+-        }
+-skip_swap:
++        if (best != -1) dc_frame_present(best);
+         vi_slot_claim_dispatch();
+         osSendMesg(&audio_cmd_ring_lock, 0, 0);
+         if (g_vi_retrace_wait_pending != 0) {
+--- a/main/gfx/dl_renderer.c
++++ b/main/gfx/dl_renderer.c
+@@ -1529,6 +1529,12 @@
+         }
+         frame_record_table_scan(mode);
+         coldtbl_ptr.sealed_frame_pending = 1;
++        { /* DC: sin esperar al barrido */
++            extern void vi_mutex_acquire(void), sync_release_pair_post_b(void), vi_slot_claim_dispatch(void);
++            vi_mutex_acquire();
++            vi_slot_claim_dispatch();
++            sync_release_pair_post_b();
++        }
+     } else {
+         coldtbl_ptr.park_msg_pending = coldtbl_ptr.rsp_done_msg_pending = 0;
+         frame_record_table_scan(mode);

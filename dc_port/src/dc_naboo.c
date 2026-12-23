@@ -1674,7 +1674,9 @@ void dc_gfx_submit(uint32_t dl)
     dc_bump_begin();
     pvr_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
+
     walk(dl);
+
     pvr_list_finish();
     out[L_TR].n += dc_ui_cells(out[L_TR].base + out[L_TR].n, TR_MAX - out[L_TR].n);
     nsh = dc_shadow_end(&sh);
@@ -1690,6 +1692,7 @@ void dc_gfx_submit(uint32_t dl)
     static unsigned long top_tris, top_cpu, sum_cpu;
     static uint64_t since;
     if (dc_gfx_stats.tris > top_tris) top_tris = dc_gfx_stats.tris;
+
     pvr_scene_finish();
     dc_gfx_us = dc_gfx_stats.us_walk = timer_us_gettime64() - b;
     if (dc_gfx_stats.us_walk > top_cpu) top_cpu = dc_gfx_stats.us_walk;
