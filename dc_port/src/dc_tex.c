@@ -37,6 +37,14 @@ static int dir_ready(void)
     return 1;
 }
 
+/* level/text no esta en el disco (su lectura da ceros): la cabecera de cada textura sale de TEX.DIR. */
+void dc_tex_header(int id, uint32_t *w)
+{
+    if (!dir_ready() || (uint32_t)id >= g_ndir) return;
+    w[0] = g_dir[id].w0;
+    w[1] = g_dir[id].w1;
+}
+
 void dc_tex_level_begin(const uint16_t *ids, int n)
 {
     static uint8_t keep[8192 / 8];

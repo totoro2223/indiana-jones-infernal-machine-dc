@@ -156,7 +156,7 @@ static int load_bundle(Bundle *b, const char *file)
     return 1;
 }
 
-const uint8_t *dc_data_table(int n, uint32_t *size)
+__attribute__((weak)) const uint8_t *dc_data_table(int n, uint32_t *size) /* la prueba del render pone la suya */
 {
     if (size)
         *size = g_table_size[n];

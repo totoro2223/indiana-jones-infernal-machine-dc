@@ -345,7 +345,7 @@ typedef struct { uint8_t v[4], c[4]; int16_t uv[8]; } Prim;
 static uint8_t *g_file;
 #define H(i) (((uint32_t *)g_file)[i])
 
-__attribute__((weak)) const uint8_t *dc_data_table(int n, uint32_t *size)
+const uint8_t *dc_data_table(int n, uint32_t *size)
 {
     if (n || !g_file) return NULL;
     *size = H(5);
@@ -429,6 +429,7 @@ static void level(void)
 
 void dc_gfx_test(void)
 {
+    thd_get_current()->stack = NULL; /* dc_gfx_submit dibuja en pila propia, como en dc_os_init */
     dc_gfx_init();
     synthetic();
     thd_sleep(6000);

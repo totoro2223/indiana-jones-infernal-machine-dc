@@ -152,7 +152,23 @@
      g_dl_rsp_param_vec3_s16[1] = (s16) (s32) (floatTablePtr[1] * 256.0f);
 --- a/overlay/ui/hud_value_health_render.c
 +++ b/overlay/ui/hud_value_health_render.c
-@@ -1221,6 +1221,10 @@
+@@ -173,6 +173,7 @@
+ /* --- member 1: tex_atlas_level_textures_load --- */
+ 
+ 
++extern void dc_tex_header(s32 id, void *buf);
+ void tex_atlas_level_textures_load(Rs3dLoPagedResConsumerArg *pConsumerCtx, Rs3dLoPagedCtx *pPagedCtx, u8 archiveIdxByte) {
+     u8 anim_frame;
+     char path[0x40];
+@@ -208,6 +209,7 @@
+         InstRec *inst;
+ 
+         rom_block_read_wait(pPagedCtx->rom_handle, archive_row_toff_fetch(pPagedCtx, row_id), 0x4C, buf);
++        dc_tex_header(row_id, buf); /* Dreamcast: esa lectura no esta en el disco */
+         F5_PTR(u16, pConsumerCtx->id_map)[row_id] = i;
+         F5_COPY_TEX_HDR8(&F5_PTR(Rs3dLoTexEntry, pConsumerCtx->entries)[i], buf);
+ 
+@@ -1221,6 +1223,10 @@
      u16 idx = rec->entry_idx;
      u32 base;
      u32 offset;
