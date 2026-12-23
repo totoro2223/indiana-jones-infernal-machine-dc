@@ -1,0 +1,36 @@
+--- a/overlay/sith/world/sithWorldCache.c
++++ b/overlay/sith/world/sithWorldCache.c
+@@ -14,6 +14,7 @@
+ extern void * heap_alloc(u32, u16);
+ extern void rom_block_read_wait(s32, u16, u32, void *);
+ extern void codec_backref_decompress(void *, void *);
++extern void dc_swap_thing(void *);
+ extern void heap_free(void *);
+ extern void rs3d_forward_then_zero_trio(void *, void *);
+ extern u32 sprite_rec_find_by_key(u32);
+@@ -69,6 +70,7 @@
+     buf = heap_alloc(sz, 0);
+     rom_block_read_wait(mgr->rom_base, ent->off, sz, buf);
+     codec_backref_decompress(buf, rec);
++    dc_swap_thing(rec); /* DC: lo comprimido llega en big-endian */
+     heap_free(buf);
+     rs3d_forward_then_zero_trio(rec->forward_trio_buf, rec->forward_trio_buf);
+ 
+--- a/overlay/sys/group_entry.c
++++ b/overlay/sys/group_entry.c
+@@ -29,6 +29,7 @@
+ extern void heap_free();
+ extern u8 drive_ring_post_read(void *, u32, u32, u32, void *);
+ extern void codec_backref_decompress(u8 *, u8 *);
++extern void dc_swap16(void *, u32);
+ extern void scene_mutex_lock(void);
+ extern void record_emit_driver(RenderNode *);
+ extern void scene_mutex_unlock(void);
+@@ -252,6 +253,7 @@
+                 u32 alloc_sz = ((u32)cur[1] << 8) | cur[2];
+                 decomp = (u8 *)heap_alloc(alloc_sz, 0);
+                 codec_backref_decompress(cur, decomp);
++                dc_swap16(decomp, alloc_sz); /* DC: lo comprimido llega en big-endian */
+                 next_src = cur + sec->id_u16;
+                 cur = decomp;
+             }

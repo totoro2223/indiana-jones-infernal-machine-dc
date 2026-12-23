@@ -10,7 +10,9 @@ SONGS.BIN   por cancion, su secuencia y sus muestras seguidas
 VOICE.BIN   voces, en streaming
 
 COMMON y MENU: 'IJCM', cantidad y por tramo 3 x u32: posicion en CART.BIN (o 0x80000000 | n: 0 = TEX.DIR,
-1 = SAMP.DIR, 2 = VOICE.DIR, 3 = SAMP.LVL, 4 = muestras comunes, 5 = SONGS.DIR), posicion, bytes.
+1 = SAMP.DIR, 2 = VOICE.DIR, 3 = SAMP.LVL, 4 = muestras comunes,
+5 = SONGS.DIR, 6 = por nivel, posicion en CART.BIN y bytes), posicion, bytes. Las muestras comunes van al final de
+COMMON: el juego las pasa a la RAM del AICA y no las guarda.
 PAK: 'IJPK', nivel, posicion en CART.BIN, bytes, posicion en el archivo, bytes a leer si se viene del nivel
 anterior, 4 cantidades (muestras nuevas, texturas nuevas, texturas y muestras compartidas), 2 u32 en cero, y
 los u16 con los ids en ese orden. Los datos van en el mismo orden; los tamanos salen de los .DIR.
@@ -130,8 +132,11 @@ def build(src, out):
         return len(data)
     songs, index = make_songs(src)
     cart = lambda names: [(src.files[n][0], src.file(n)) for n in names]
-    extra = src.dirs + [b''.join(src.sample(i) for i in src.snd_common), index]
-    common = save('COMMON.BIN', make_bundle(cart(src.common_names()) + [(0x80000000 | i, d) for i, d in enumerate(extra)]))
+    extra = src.dirs + [b''.join(src.sample(i) for i in src.snd_common), index,
+                        b''.join(struct.pack('<II', *src.level_range(n)) for n in range(LEVELS))]
+    toc = [(0, src.cart[:min(o for o, _ in src.files.values())])]
+    common = save('COMMON.BIN', make_bundle(toc + cart(src.common_names()) +
+                                            [(0x80000000 | i, extra[i]) for i in (0, 1, 2, 3, 5, 6, 4)]))
     save('MENU.BIN', make_bundle(cart(src.menu_names())))
     save('SONGS.BIN', songs)
     save('VOICE.BIN', open(src.voice, 'rb').read())
@@ -171,6 +176,7 @@ def check(src, out):
     for n in src.common_names() + src.menu_names():
         assert seen[src.files[n][0]] == src.file(n), n
     assert [seen[0x80000000 | i] for i in range(4)] == src.dirs
+    assert seen[0] == src.cart[:len(seen[0])]
     songs, index = get('SONGS.BIN'), seen[0x80000005]
     covered = set(src.common_names() + src.menu_names())
     where = {src.files[k][0]: k for k in src.files if k.startswith('sound/s_')}
@@ -190,7 +196,8 @@ def check(src, out):
     for n in range(LEVELS):
         pak = get(f'L{n:02}.PAK')
         magic, lvl, cart, size, pos, prefix, *count = struct.unpack_from('<4s9I', pak)
-        assert (magic, lvl) == (b'IJPK', n) and pak[pos:pos + size] == src.cart[cart:cart + size]
+        assert (magic, lvl) == (b'IJPK', n) and (cart, size) == struct.unpack_from('<II', seen[0x80000006], n * 8)
+        assert pak[pos:pos + size] == src.cart[cart:cart + size]
         for name, (o, s) in src.files.items():
             if name.startswith(f'level/l{n:02}/'):
                 assert cart <= o and o + s <= cart + size

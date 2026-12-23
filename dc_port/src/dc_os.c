@@ -39,8 +39,6 @@ _Static_assert(__builtin_offsetof(GuestThread, fpcsr) == 300, "OSThread.fpcsr");
 
 extern GuestThread *os_run_queue, *os_running_thread;
 extern uint32_t msgq_ptr_slot[2]; /* __osThreadTail {next, priority} */
-extern struct { uint32_t mq, msg; } __osEventStateTab[15];
-extern int32_t osSendMesg(void *mq, uint32_t msg, int32_t flags);
 extern void osDestroyThread(void *t);
 extern void dc_switch(uint32_t *save_sp, uint32_t new_sp);
 
@@ -50,6 +48,7 @@ static uint32_t g_sr = 1, g_compare, g_dead_sp;
 static int g_compare_on;
 static volatile uint32_t g_vblanks;
 static uint32_t g_vblanks_seen;
+static kthread_t *g_kos_thread;
 static semaphore_t g_vblank_sem = SEM_INITIALIZER(0);
 
 static void on_vblank(uint32_t code, void *data)
@@ -67,7 +66,8 @@ void dc_os_init(void)
     os_run_queue = os_created_thread_list = (GuestThread *)msgq_ptr_slot;
     os_running_thread = 0;
     /* las corrutinas usan sus propias pilas: sin esto KOS cree que esta se desbordo */
-    thd_get_current()->stack = NULL;
+    g_kos_thread = thd_get_current();
+    g_kos_thread->stack = NULL;
     vblank_handler_add(on_vblank, 0);
 }
 
@@ -83,23 +83,21 @@ void __osSetCompare(uint32_t v)
     g_compare_on = v != 0;
 }
 
-static void post_event(int ev)
-{
-    if (__osEventStateTab[ev].mq)
-        osSendMesg((void *)__osEventStateTab[ev].mq, __osEventStateTab[ev].msg, 0);
-}
-
 void dc_os_poll(void)
 {
     if (g_compare_on && (int32_t)((uint32_t)os_get_count() - g_compare) >= 0) {
         g_compare_on = 0;
-        post_event(3); /* OS_EVENT_COUNTER */
+        dc_event(3); /* OS_EVENT_COUNTER */
     }
-    if (g_vblanks_seen != g_vblanks) {
-        g_vblanks_seen = g_vblanks;
+    if (g_vblanks_seen != g_vblanks) { /* de a uno, sin acumular mas de 4 */
+        if (g_vblanks - g_vblanks_seen > 4)
+            g_vblanks_seen = g_vblanks - 4;
+        g_vblanks_seen++;
         dc_save_poll();
-        post_event(7); /* OS_EVENT_VI */
+        dc_event(7); /* OS_EVENT_VI */
+        dc_hw_vblank();
     }
+    dc_hw_poll();
 }
 
 uint32_t os_disable_interrupts(void)
@@ -118,6 +116,13 @@ static void wait_event(void)
         ms = (int32_t)(g_compare - (uint32_t)os_get_count()) / 46875;
     if (ms > 0 && os_run_queue->priority < 0)
         sem_wait_timed(&g_vblank_sem, ms < 20 ? ms : 20);
+}
+
+/* Bucles del original que esperan a una interrupcion. */
+void dc_spin(void)
+{
+    dc_os_poll();
+    thd_pass();
 }
 
 void os_enable_interrupts(uint32_t mask)
@@ -189,6 +194,11 @@ static void dispatch(uint32_t *save_sp)
 void os_thread_suspend_park(GuestThread *queue)
 {
     GuestThread *cur = os_running_thread;
+    if (cur->priority == 0 && queue == (GuestThread *)&os_run_queue && os_run_queue->priority < 0) {
+        cur->state = 4; /* el hilo de reposo del juego gira cediendo: dormir hasta el proximo evento */
+        wait_event();
+        return;
+    }
     cur->sr = g_sr;
     if (queue)
         os_thread_enqueue(queue, cur);
@@ -203,6 +213,33 @@ extern void osStopThread(void *t);
 void pc_hle_idle_forever(void) { for (;;) osStopThread(0); }
 
 uint32_t pc_hle_running_thread(void) { return (uint32_t)os_running_thread; }
+
+/* Cuelgues: donde esta parado cada hilo. Direcciones de codigo de su pila, de dentro a fuera
+ * (tools/hilos.py las pasa a nombres). */
+static void dump(const char *name, int pri, int state, const uint32_t *sp)
+{
+    extern uint8_t _executable_start, _etext;
+    int n = 0, i;
+    printf("[hilo] %s pri %d estado %d:", name, pri, state);
+    for (i = 0; i < 400 && n < 12; i++)
+        if (sp[i] > (uint32_t)&_executable_start && sp[i] < (uint32_t)&_etext && !(sp[i] & 1)) {
+            printf(" %08lx", (unsigned long)sp[i]);
+            n++;
+        }
+    printf("\n");
+}
+
+void dc_os_dump(void)
+{
+    GuestThread *t;
+    for (t = os_created_thread_list; t && t->priority >= 0; t = t->tlnext)
+        if (t != os_running_thread)
+            dump("-", t->priority, t->state, (uint32_t *)t->sp);
+    if (g_kos_thread->context.pc) { /* el que corre: lo guardo KOS al pasar a este hilo */
+        printf("[pila] pc %08lx pr %08lx\n", (unsigned long)g_kos_thread->context.pc, (unsigned long)g_kos_thread->context.pr);
+        dump("en marcha", os_running_thread->priority, 4, (uint32_t *)g_kos_thread->context.r[15]);
+    }
+}
 
 /* --- Cache, TLB y FPU: el SH4 no necesita equivalente ----------------------------- */
 void os_inval_dcache(void *a, int32_t n) { (void)a; (void)n; }
