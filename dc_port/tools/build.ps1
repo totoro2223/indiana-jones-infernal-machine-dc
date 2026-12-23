@@ -23,6 +23,11 @@ try {
     New-Item -ItemType Directory -Force disc | Out-Null
     Invoke-Tool "$dc\kos\utils\scramble\scramble.exe" ijim_dc.bin disc\1ST_READ.BIN
     Invoke-Tool "$dc\kos\utils\makeip\makeip.exe" -f -g IJIM -n IJIMDC IP.BIN
-    Invoke-Tool "$Sdk\usr\bin\mkisofs.exe" -quiet -C '0,11702' -V IJIM -G IP.BIN -r -J -l -o ijim_dc.iso disc
+    $sort = @()
+    if ((Test-Path $rom) -and (Test-Path data\CART.BIN)) { # los convert_*.py ya se ejecutaron
+        Invoke-Tool $py "$src\tools\make_disc.py" $rom data disc
+        $sort = '-sort', 'disc.sort'
+    }
+    Invoke-Tool "$Sdk\usr\bin\mkisofs.exe" -quiet @sort -C '0,11702' -V IJIM -G IP.BIN -r -J -l -o ijim_dc.iso disc
     Invoke-Tool "$Sdk\usr\bin\cdi4dc.exe" ijim_dc.iso ijim_dc.cdi | Out-Null
 } finally { Pop-Location }

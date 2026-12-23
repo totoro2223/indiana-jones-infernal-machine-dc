@@ -128,10 +128,10 @@ static int test_xform(void)
 /* Enteros del microcodigo para una luz ambiente, una direccional y una puntual. */
 static int test_light(void)
 {
-    int worst = 0;
+    int worst = 0, by_dir = 0, by_point = 0;
     for (int t = 0; t < 300; t++) {
         int n = 1 + t % N, amb[3], dirc[3], ptc[3], d[3], p[3], fac[4];
-        uint32_t want[N][4], slope = 1u + rnd() * (t & 1 ? 1u : 40u); /* 2^32 - atenuacion */
+        uint32_t want[N][4], slope = 1u + rnd() % 60; /* 2^32 - atenuacion: alcance de 8.000 a 65.000 */
         DcLight dl = {0}, pl = {0};
         for (int c = 0; c < 4; c++) fac[c] = rnd() & 255;
         for (int c = 0; c < 3; c++) {
@@ -151,6 +151,7 @@ static int test_light(void)
             int64_t P1 = 65535 - (((dx * dx + dy * dy + dz * dz) * slope) >> 16);
             if (dot < 0) dot = 0;
             if (P1 < 0) P1 = 0;
+            by_dir += dot > 0; by_point += P1 > 0;
             for (int c = 0; c < 3; c++) {
                 uint32_t v = (base[i][c] * fac[c] * amb[c]) >> 16;
                 v += (uint32_t)(((uint64_t)((dirc[c] * dot) >> 8) * (fac[c] * base[i][c])) >> 22);
@@ -178,8 +179,8 @@ static int test_light(void)
             }
         }
     }
-    printf("[asm] luces: diferencia maxima %d de 255\n", worst);
-    return worst <= 3; /* el entero trunca tres veces por luz */
+    printf("[asm] luces: diferencia maxima %d de 255; con luz direccional %d, puntual %d\n", worst, by_dir, by_point);
+    return worst <= 3 && by_dir > 1000 && by_point > 1000; /* el entero trunca tres veces por luz */
 }
 
 #define TIME(label, asm_call, c_call) do { \
