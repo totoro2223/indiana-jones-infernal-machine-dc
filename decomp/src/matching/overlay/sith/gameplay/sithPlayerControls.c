@@ -1,6 +1,11 @@
 /* MATCHING TIER-1 GROUP TU (48 fns): sithPlayerControls_StartJumpVelocity + sithPlayerActions_ClimbToClimb + sithPlayerActions_ClimbToHang + sithPlayerActions_PullItem + sithPlayerActions_PushItem + sithPlayerActions_EnableJewelFlying + sithPlayerActions_DisableJewelFlying + sithPlayerControls_PuppetCallback + sithPlayerControls_Process + sithPlayerControls_ProcessGeneralMove + sithPlayerControls_ProcessJewelFlyMove + sithPlayerControls_ProcessJumpForwardMove + sithPlayerControls_ProcessHangMove + sithPlayerControls_CheckWaterLedge + sithPlayerControls_SearchForClimbSurface + sithPlayerControls_ProbeClimbSide + sithPlayerControls_TryBoardVehicle + sithPlayerControls_RotateAimJoints + sithPlayerControls_ProcessWeaponAim + sithPlayerControls_ProcessSwimMove + sithPlayerControls_FinishClimbMount + sithPlayerControls_DriveMoveThrust + sithPlayerControls_ProcessClimbTurn + sithPlayerControls_SnapToClimbSurfacePlane + sithPlayerControls_GetClimbSurfaceCenter + sithPlayerControls_SearchForCollisions + sithPlayerControls_BuildClimbEdgeProbeBits + sithPlayerControls_CheckClimbSurfaceAttach + sithPlayerControls_ProcessActivateAction + sithPlayerControls_GetPushPullMoveNorm + sithPlayerControls_ProcessClimbMove + sithPlayerControls_CheckClimbForwardClearance + sithPlayerControls_CheckDownwardFloorClearance + sithPlayerControls_AddAutoAimTarget + sithPlayerControls_SortFrontAutoAimTargets + sithPlayerControls_UpdateStickyAimTarget + sithPlayerControls_UpdateClimbShimmy + sithPlayerControls_UpdateStickSmoothing + sithPlayerControls_UpdateStickTurnAndThrust + sithPlayerControls_resetTargetAndSurfaceState + sithPlayerControls_CenterActorOrientation + sithPlayerControls_RemoveAutoAimTarget + sithPlayerControls_ExitWaterState + sithPlayerControls_CheckForwardPathClear + sithPlayerControls_InitAutoAimTargetPool + sithPlayerControls_DispatchClimbAction + sithPlayerControls_clearClaimedTarget + sithPlayerControls_ProbeClimbSurfaceByStick
    union 0x4105d770..0x410664fc (36236 B, profile=gcc2951_w32_o2_r4k_asn64, single link slot at head VMA) */
 #include "sith_types.h"
+#ifdef __DREAMCAST__
+#define GVA(va) ((u32)pc_guest_ptr(va)) /* dc_port: los datos no estan en su direccion N64 */
+#else
+#define GVA(va) (va)
+#endif
 #include "sith_world_types.h"
 #include "f5_ovl_types.h"
 #include "f5_fpu_intrinsics.h"
@@ -240,8 +245,8 @@ void sithPlayerControls_StartJumpVelocity(SithThing *pThing) {
     SithVec3Padded srcVecIn;
     SithVec3Padded velocityOutVec;
 #ifdef PC_PORT
-    f32 y = *F5_PTR(const f32, 0x410B881Cu);
-    f32 z = *F5_PTR(const f32, 0x410B8820u);
+    f32 y = *F5_PTR(const f32, GVA(0x410B881Cu));
+    f32 z = *F5_PTR(const f32, GVA(0x410B8820u));
 #else
     f32 y, z;
 #endif

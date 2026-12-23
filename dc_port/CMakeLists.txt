@@ -1,0 +1,64 @@
+# Port de Dreamcast. Se compila con tools/build.ps1 (toolchain de KallistiOS).
+cmake_minimum_required(VERSION 3.20)
+project(ijim_dc C ASM)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+set(REPO ${CMAKE_CURRENT_SOURCE_DIR}/..)
+set(PORTS $ENV{KOS_BASE}/../kos-ports)
+set(GAME ${REPO}/decomp/src/matching)
+set(PC ${REPO}/pc_port)
+
+# --- Juego: los TU originales; vimgr/pimgr usan la variante de 4 bytes del pc_port ---
+file(GLOB_RECURSE game_src CONFIGURE_DEPENDS ${GAME}/*.c)
+list(FILTER game_src EXCLUDE REGEX "/libultra/(libc|gu)/|/libultra/io/(pimgr|conteep(probe|longread|longwrite))\\.c$|/main/io/heap\\.c$")
+# Ganchos del guardado rapido: el parche 01 del pc_port, aplicado sobre una copia.
+file(COPY ${PC}/patches/decomp/01_savestates.patch DESTINATION ${CMAKE_BINARY_DIR}/patches)
+execute_process(COMMAND ${Python3_EXECUTABLE} ${PC}/tools/apply_decomp_patches.py
+  --src-dir ${GAME} --patch-dir ${CMAKE_BINARY_DIR}/patches --out-dir ${CMAKE_BINARY_DIR}/patched
+  --manifest ${CMAKE_BINARY_DIR}/patched.txt COMMAND_ERROR_IS_FATAL ANY)
+file(STRINGS ${CMAKE_BINARY_DIR}/patched.txt patched)
+foreach(rel ${patched})
+  list(REMOVE_ITEM game_src ${GAME}/${rel})
+  list(APPEND game_src ${CMAKE_BINARY_DIR}/patched/${rel})
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GAME}/${rel})
+endforeach()
+list(APPEND game_src ${PC}/src/hle/pc_worldsnap.c
+  ${PC}/src/matched_compat/libultra/io/pimgr.c ${PC}/src/matched_compat/main/io/heap.c)
+add_library(game OBJECT ${game_src})
+target_include_directories(game PRIVATE include ${REPO}/decomp/include ${REPO}/decomp ${PC}/include)
+target_compile_definitions(game PRIVATE PC_PORT=1)
+target_compile_options(game PRIVATE -std=gnu89 -O2 -w
+  -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks -fno-aggressive-loop-optimizations
+  -fno-math-errno -include ${CMAKE_CURRENT_SOURCE_DIR}/include/dc_prefix.h)
+set_source_files_properties(${PC}/src/hle/pc_worldsnap.c PROPERTIES COMPILE_OPTIONS -std=gnu99)
+# diverge con -O2, ver pc_port/CMakeLists.txt
+set_source_files_properties(${GAME}/musyx/runtime/snd_midictrl.c PROPERTIES COMPILE_OPTIONS -O0)
+
+# --- Datos del juego y alias de nombres -------------------------------------------
+set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_gamedata.py)
+add_custom_command(OUTPUT gamedata.S aliases.ld
+  COMMAND ${Python3_EXECUTABLE} ${GEN} ${PC}/src/data_symbols.S ${PC}/src/fn_aliases.ld gamedata.S aliases.ld
+  DEPENDS ${GEN} ${PC}/src/data_symbols.S ${PC}/src/fn_aliases.ld VERBATIM)
+
+# --- Capa de Dreamcast y rutinas ASM del original ya escritas en C en el pc_port ----
+add_executable(ijim_dc.elf
+  src/main.c src/dc_os.c src/dc_save.c src/dc_selftest.c src/dc_switch.S
+  ${PC}/src/hle/pc_hle_asm_rewrites.c ${PC}/src/hle/pc_hle_closure_stubs.c
+  ${PC}/src/hle/pc_hle_cog_vm.c ${PC}/src/hle/pc_cache_range.c ${PC}/src/hle/pc_libm_alias.c
+  ${CMAKE_CURRENT_BINARY_DIR}/gamedata.S $<TARGET_OBJECTS:game>)
+target_include_directories(ijim_dc.elf PRIVATE include ${PC}/include ${PORTS}/include)
+target_compile_options(ijim_dc.elf PRIVATE $<$<COMPILE_LANGUAGE:C>:-O2 -fno-strict-aliasing -fwrapv -fno-math-errno>)
+# Sin --gc-sections: a muchas funciones solo se llega por tablas de datos de la ROM.
+target_link_options(ijim_dc.elf PRIVATE -Wl,--no-gc-sections -Wl,-Map=ijim_dc.map ${CMAKE_CURRENT_BINARY_DIR}/aliases.ld)
+set_target_properties(ijim_dc.elf PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/aliases.ld)
+# La zlib de KOS convive con la del juego: se le antepone dcz_ a todos sus simbolos.
+execute_process(COMMAND ${CMAKE_NM} -g --defined-only ${PORTS}/lib/libz.a
+  OUTPUT_VARIABLE syms ERROR_QUIET COMMAND_ERROR_IS_FATAL ANY)
+string(REGEX MATCHALL "[0-9a-f]+ [A-Z] _[A-Za-z0-9_]+" syms "${syms}")
+list(TRANSFORM syms REPLACE "^[0-9a-f]+ [A-Z] _(.+)$" "_\\1 _dcz_\\1")
+list(REMOVE_DUPLICATES syms)
+list(JOIN syms "\n" syms)
+file(WRITE ${CMAKE_BINARY_DIR}/zsyms.txt "${syms}\n")
+execute_process(COMMAND ${CMAKE_OBJCOPY} --redefine-syms=${CMAKE_BINARY_DIR}/zsyms.txt
+  ${PORTS}/lib/libz.a ${CMAKE_BINARY_DIR}/libdcz.a COMMAND_ERROR_IS_FATAL ANY)
+target_link_libraries(ijim_dc.elf PRIVATE ${CMAKE_BINARY_DIR}/libdcz.a pthread)

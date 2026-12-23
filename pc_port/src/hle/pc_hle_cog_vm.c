@@ -47,13 +47,19 @@ static const uint8_t kCogRetTypeTable[16] = {
 };
 
 /* Global COG float scratch register bank @ 0x4004A4C0 (16 floats). */
-#define COG_GLOBAL_REGS ((float *)(uintptr_t)0x4004A4C0u)
+#ifdef __DREAMCAST__
+#include "pc_guestmem.h" /* dc_port */
+#define COG_VA(va) ((uint32_t)pc_guest_ptr(va))
+#else
+#define COG_VA(va) (va)
+#endif
+#define COG_GLOBAL_REGS ((float *)(uintptr_t)COG_VA(0x4004A4C0u))
 /* Fallback zero vector @ 0x4004A510 (3 floats, guest 32-bit address). */
-#define COG_ZERO_VEC_VA 0x4004A510u
+#define COG_ZERO_VEC_VA COG_VA(0x4004A510u)
 /* Verb table @ 0x4004A820 (404 entries x 12 bytes: u32 sig_hi, u32 sig_lo, u32 fn). */
-#define COG_VERB_TABLE_VA 0x4004A820u
+#define COG_VERB_TABLE_VA COG_VA(0x4004A820u)
 /* Cleared to 0 after every COG verb call (g_thing_template_cand_count @ 0x400807E2). */
-#define COG_CAND_COUNT_VA 0x400807E2u
+#define COG_CAND_COUNT_VA COG_VA(0x400807E2u)
 
 typedef struct CogVmState {
     uint8_t  *rec;       /* $16: SithCog record base */

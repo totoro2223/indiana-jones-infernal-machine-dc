@@ -1,6 +1,11 @@
 /* MATCHING TIER-1 GROUP TU (9 fns): wrld_params_ctx_construct + mesh_entry_vertex_load + dl_face_packet_emit + tile_slot_release_notify + select_sector_resolution + sector_portal_tint_build + is_world_sphere_in_view_frustum + wpctx_mask_bit_clear_count_inc + world_view_params_init
    union 0x4101e4f0..0x410208c4 (9172 B, profile=gcc2951_w32_o2_r4k_asn64, single link slot at head VMA) */
 #include "f5_ovl_rs3d_types.h"
+#ifdef __DREAMCAST__
+#define GVA(va) ((u32)pc_guest_ptr(va)) /* dc_port: los datos no estan en su direccion N64 */
+#else
+#define GVA(va) (va)
+#endif
 #include "f5_ovl_types.h"
 #include "types.h"
 #include "sith_types.h"
@@ -419,7 +424,7 @@ void dl_face_packet_emit(Rs3dLoDlFaceEmitCtx *pFaceCtx, u32 **ppDlOutWord, u32 f
     off_uv = off_idx + ((u32)(count + 1) >> 1);
     total_words = off_uv + count;
 #ifdef PC_PORT
-    { u32 _addr252 = (u32)(unsigned int)(void *)out; u32 _lim252 = (_addr252 < 0x40070568u) ? 0xFFFFFFFFu : ((_addr252 < 0x40074568u) ? 0x40074568u : 0x40076558u); if (_addr252 + (u32)total_words * 4u > _lim252) { g_mesh_face_idx_cursor += count; return; } } /* [pc_port H11/T252] DL region bound (phase4r R-4q-1 GT: 55KB DL overflow byte-wrote rs3d_draw_slot_idx+2, LE-amplified index exited mirror; retail BE -5121 in-BSS tolerated) */
+    { u32 _addr252 = (u32)(unsigned int)(void *)out; u32 _lim252 = (_addr252 < GVA(0x40070568u)) ? 0xFFFFFFFFu : ((_addr252 < GVA(0x40074568u)) ? GVA(0x40074568u) : GVA(0x40076558u)); if (_addr252 + (u32)total_words * 4u > _lim252) { g_mesh_face_idx_cursor += count; return; } } /* [pc_port H11/T252] DL region bound (phase4r R-4q-1 GT: 55KB DL overflow byte-wrote rs3d_draw_slot_idx+2, LE-amplified index exited mirror; retail BE -5121 in-BSS tolerated) */
 #endif
     out[0] = hi | 0x854;
     out[1] = (off_idx << 18) | off_uv | (total_words << 24) | 0x3000;

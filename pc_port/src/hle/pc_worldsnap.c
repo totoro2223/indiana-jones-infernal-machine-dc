@@ -184,8 +184,15 @@ extern f32 sithCamera_recenterDelayTimer;
 extern u8 sithCamera_bRecenterPending;
 
 /* COG & Timers & Sound */
+#ifdef __DREAMCAST__
+#include "dc_save.h"
+#include "pc_guestmem.h"
+#define WS_COG_GLOBAL_REGS ((f32 *)pc_guest_ptr(0x4004A4C0u))
+#define WS_COG_ZERO_VEC_VA ((u32)pc_guest_ptr(0x4004A510u))
+#else
 #define WS_COG_GLOBAL_REGS ((f32 *)(uintptr_t)0x4004A4C0u)
 #define WS_COG_ZERO_VEC_VA 0x4004A510u
+#endif
 extern u32 g_sithCog_pUiControlCog;
 extern u8 cog_level_reset_gate_flag;
 extern s8 cog_last_dispatched_msg_type;
@@ -284,6 +291,9 @@ static void ws_ensure_parent_dir(const char *path)
 
 static int ws_atomic_write(const char *path, const uint8_t *data, size_t len)
 {
+#ifdef __DREAMCAST__
+    return dc_quicksave_store(data, len); /* dc_port: a la VMU, en segundo plano */
+#else
     char tmp[1088];
     if (strlen(path) + 5 >= sizeof(tmp))
         return -1;
@@ -313,6 +323,7 @@ static int ws_atomic_write(const char *path, const uint8_t *data, size_t len)
     }
 #endif
     return 0;
+#endif
 }
 
 /* =========================================================================
@@ -2642,7 +2653,11 @@ int pc_worldsnap_request_load(const char *path, int slot, char *err_buf, size_t 
         if (err_buf) snprintf(err_buf, err_sz, "empty path");
         return -1;
     }
+#ifdef __DREAMCAST__
+    FILE *f = dc_quicksave_open();
+#else
     FILE *f = fopen(path, "rb");
+#endif
     if (!f) {
         if (err_buf) snprintf(err_buf, err_sz, "not found");
         return -1;

@@ -1,0 +1,24 @@
+# Compila dc_port\build\ijim_dc.elf y arma el disco de prueba ijim_dc.cdi.
+param([string]$Sdk = 'D:\DreamSDK', [int]$Jobs = 2)
+$ErrorActionPreference = 'Stop'
+$src = (Resolve-Path "$PSScriptRoot\..").Path
+$dc = "$Sdk\opt\toolchains\dc"
+$env:PATH = "$Sdk\mingw64\bin;$Sdk\usr\bin;$env:PATH"
+$env:KOS_BASE = ("$dc\kos" -replace '\\', '/')
+$env:KOS_CC_BASE = ("$dc\sh-elf" -replace '\\', '/')
+$env:PYTHONDONTWRITEBYTECODE = '1'
+$py = (Get-Command python -All | Where-Object Source -notlike "$Sdk*" | Select-Object -First 1).Source
+function Invoke-Tool($exe) { & $exe @args; if ($LASTEXITCODE) { throw "$exe fallo ($LASTEXITCODE)" } }
+
+Invoke-Tool cmake -S $src -B "$src\build" -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$src\cmake\dreamcast.cmake" -DCMAKE_BUILD_TYPE= "-DPython3_EXECUTABLE=$py"
+Invoke-Tool cmake --build "$src\build" -j $Jobs
+Push-Location "$src\build"
+try {
+    Invoke-Tool "$dc\sh-elf\bin\sh-elf-size.exe" ijim_dc.elf
+    Invoke-Tool "$dc\sh-elf\bin\sh-elf-objcopy.exe" -R .stack -O binary ijim_dc.elf ijim_dc.bin
+    New-Item -ItemType Directory -Force disc | Out-Null
+    Invoke-Tool "$dc\kos\utils\scramble\scramble.exe" ijim_dc.bin disc\1ST_READ.BIN
+    Invoke-Tool "$dc\kos\utils\makeip\makeip.exe" -f -g IJIM -n IJIMDC IP.BIN
+    Invoke-Tool "$Sdk\usr\bin\mkisofs.exe" -quiet -C '0,11702' -V IJIM -G IP.BIN -r -J -l -o ijim_dc.iso disc
+    Invoke-Tool "$Sdk\usr\bin\cdi4dc.exe" ijim_dc.iso ijim_dc.cdi | Out-Null
+} finally { Pop-Location }
