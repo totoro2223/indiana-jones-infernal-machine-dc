@@ -1361,8 +1361,9 @@ static PIECE void particles(const uint32_t *p)
     float X0 = sc_x0 * RX, Y0 = sc_y0 * RY, X1 = sc_x1 * RX, Y1 = sc_y1 * RY, u0, v0_, u1, v1_, zk = DEPTH_K * z_epoch;
     float hx = RX * 0.25f, hy = RY * 0.25f;
     int count = p[0] >> 16 & 255, boxes = p[9] & 255, i, b, fast;
-    uint32_t a = p[2], tint[64];
+    uint32_t a = p[2], tint[64], uva, uvb, uvc, spr = 0; /* spr: color del ultimo sprite */
     uint8_t known[64];
+    int any = 0;
     static DcVtx o[32] __attribute__((aligned(32)));
     if (maxx < 4) maxx = 4;
     if (maxy < 4) maxy = 4;
@@ -1379,6 +1380,7 @@ static PIECE void particles(const uint32_t *p)
     }
     u0 = -0.5f * uv0[0] + uv0[1]; u1 = (sw - 0.5f) * uv0[0] + uv0[1];
     v0_ = -0.5f * uv0[2] + uv0[3]; v1_ = (th - 0.5f) * uv0[2] + uv0[3];
+    uva = PVR_PACK_16BIT_UV(u0, v0_); uvb = PVR_PACK_16BIT_UV(u1, v0_); uvc = PVR_PACK_16BIT_UV(u1, v1_);
     for (; count > 0; count--, a += 0x100) {
         const int16_t (*v)[4] = RAM(a);
         uint32_t mask = p[8];
@@ -1389,7 +1391,7 @@ static PIECE void particles(const uint32_t *p)
                     && v[i][2] >= lim[2] && v[i][2] < lim[6]) mask &= ~(1u << i);
         }
         if (!mask) continue;
-        if (fast && !room(pt.l, 128)) return;
+        if (fast && !room(pt.l, 128)) break;
         dc_vtx_xform(o, v, 32);
         for (i = 0; mask; i++, mask >>= 1) {
             const uint8_t *raw = (const uint8_t *)v[i];
@@ -1420,16 +1422,24 @@ static PIECE void particles(const uint32_t *p)
             }
             c = tint[k];
             if (fast && x - ox >= X0 && x + ox <= X1 && y - oy >= Y0 && y + oy <= Y1) {
-                float z = iw * zk, xa = x - ox, xb = x + ox, ya = y - oy, yb = y + oy;
-                V *d = vnext(pt.l);
-                d->cmd = PVR_CMD_VERTEX; d->x = xa; d->y = ya; d->z = z; d->u = u0; d->v = v0_; d->argb = c; d->oargb = pt.off;
-                vdone(pt.l, d); d = vnext(pt.l);
-                d->cmd = PVR_CMD_VERTEX; d->x = xb; d->y = ya; d->z = z; d->u = u1; d->v = v0_; d->argb = c; d->oargb = pt.off;
-                vdone(pt.l, d); d = vnext(pt.l);
-                d->cmd = PVR_CMD_VERTEX; d->x = xa; d->y = yb; d->z = z; d->u = u0; d->v = v1_; d->argb = c; d->oargb = pt.off;
-                vdone(pt.l, d); d = vnext(pt.l);
-                d->cmd = PVR_CMD_VERTEX_EOL; d->x = xb; d->y = yb; d->z = z; d->u = u1; d->v = v1_; d->argb = c; d->oargb = pt.off;
-                vdone(pt.l, d);
+                float *d;
+                if (c != spr || !any) { /* la cabecera lleva el color */
+                    uint32_t *h = (uint32_t *)vnext(pt.l);
+                    const uint32_t *w = out[pt.l].hdr;
+                    spr = c; any = 1;
+                    h[0] = (w[0] & ~2u) | 0x20000001u; h[1] = w[1]; h[2] = w[2]; h[3] = w[3];
+                    h[4] = c; h[5] = pt.off; h[6] = h[7] = 0;
+                    vdone(pt.l, (V *)h);
+                }
+                d = (float *)vnext(pt.l);
+                *(uint32_t *)d = PVR_CMD_VERTEX_EOL;
+                d[3] = d[6] = iw *= zk;
+                d[1] = x - ox; d[2] = d[5] = y - oy;
+                d[4] = d[7] = x + ox;
+                vdone(pt.l, (V *)d); d = (float *)vnext(pt.l);
+                d[0] = y + oy; d[1] = iw; d[2] = x - ox; d[3] = y + oy;
+                d[4] = 0; ((uint32_t *)d)[5] = uva; ((uint32_t *)d)[6] = uvb; ((uint32_t *)d)[7] = uvc;
+                vdone(pt.l, (V *)d);
                 dc_gfx_stats.verts += 4;
                 dc_gfx_stats.tris += 2;
                 continue;
@@ -1440,12 +1450,14 @@ static PIECE void particles(const uint32_t *p)
                 c = c << 8 | c >> 24;
             }
             if (c != prim) { prim = c; dirty |= DIRTY_COEF; }
+            if (any) out[pt.l].hdr[0] = 0; /* la ultima cabecera es de sprite */
             compile(1, 0);
             rect((x - ox) / RX, (y - oy) / RY, (x + ox) / RX, (y + oy) / RY, -0.5f, -0.5f, sw - 0.5f, th - 0.5f, 0, 1,
                  iw * zk, 0xFFFFFFFF);
-            if (fast) header(pt.l, &pt.m, 1, c1.off, &t0);
+            if (fast) { header(pt.l, &pt.m, 1, c1.off, &t0); any = 0; }
         }
     }
+    if (any) out[pt.l].hdr[0] = 0;
 }
 
 /* 05:27: la fisica de las particulas la hace el RSP y vuelve a la RAM. */

@@ -31,7 +31,7 @@ int dc_shadow_on = 1, dc_shadow_live, dc_shadow_kind;
 
 static struct Caster {
     float pos[3], dir[3], half, alpha;
-    float dist, fade, ifade;        /* a la luz, y lo que tarda en apagarse; en lados de la caja */
+    float dist, idist, fade, ifade;        /* a la luz, y lo que tarda en apagarse; en lados de la caja */
     uint32_t lo, hi;                /* piezas del modelo: direcciones de sus descriptores */
     matrix_t m __attribute__((aligned(32))); /* (x, y, w, 1) de pantalla -> u, v, d */
     float sign;
@@ -45,6 +45,7 @@ struct DcView dc_view;
 typedef struct { float u, v, d; uint32_t out; float pu, pv, pad[2]; } S; /* pu, pv: ya abiertas desde la luz */
 static S sv[MAXC][32] __attribute__((aligned(32)));
 static uint32_t done;               /* por personaje: los 32 vertices ya estan en sv */
+#define ALL 0x80000000u             /* y este lote ya se miro con todos */
 static uint32_t hit;                /* por personaje: este lote de vertices puede tocar su caja */
 static V cells[CELLS] __attribute__((aligned(32)));
 static int ncells, hdr_at;
@@ -88,7 +89,7 @@ static void add(const float pos[3], const Light *g, float half, float alpha, uin
     if (l < 1e-4f) { memcpy(o->d, g->d, sizeof o->d); l = 1; }
     l = frsqrt(l);
     for (i = 0; i < 3; i++) { c->pos[i] = pos[i]; c->dir[i] = o->d[i] * l; }
-    c->dist = 1 / (o->idist + 1e-6f);
+    c->idist = o->idist + 1e-6f; c->dist = 1 / c->idist;
     c->fade = o->fade; c->ifade = 1 / o->fade;
     c->half = half; c->alpha = alpha * o->str; c->lo = parts; c->hi = parts + nparts * 0x84;
 }
@@ -239,10 +240,34 @@ static void verts(int c, const DcVtx *v)
 
 void dc_shadow_dirty(void) { done = 0; }
 
+/* Casi ningun lote toca la caja: primero sin abrirla desde la luz, contra lo mas ancha que llega a ser. */
+static int far_off(int c, const DcVtx *v)
+{
+    const struct Caster *k = &cast[c];
+    float h = 0.5f * (1 + k->fade * k->idist), lo = 0.5f - h, hi = 0.5f + h, f = k->fade;
+    uint32_t all = 63;
+    int i;
+    load(c);
+    for (i = 0; i < 32; i++) {
+        float x = v[i].x, y = v[i].y, z = v[i].w, w = 1;
+        mat_trans_nodiv(x, y, z, w);
+        if (x >= lo) { all &= ~1u; if (x <= hi) all &= ~2u; }
+        else all &= ~2u;
+        if (y >= lo) { all &= ~4u; if (y <= hi) all &= ~8u; }
+        else all &= ~8u;
+        if (z >= BEHIND) { all &= ~16u; if (z <= f) all &= ~32u; }
+        else all &= ~32u;
+        if (!all) return 0;
+    }
+    return 1;
+}
+
 int dc_shadow_batch(const DcVtx *v)
 {
     int c;
-    if (!done) for (hit = 0, c = 0; c < ncast; c++) verts(c, v);
+    if (!(done & ALL))
+        for (hit = 0, c = 0, done = ALL; c < ncast; c++)
+            if (!far_off(c, v)) verts(c, v);
     return hit != 0;
 }
 
