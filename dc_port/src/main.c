@@ -6,6 +6,8 @@
 KOS_INIT_FLAGS(INIT_DEFAULT & ~INIT_FS_ROMDISK);
 const void *__kos_romdisk; /* sin --gc-sections, libkallisti lo pide igual */
 
+extern int dc_asm_selftest(void);
+
 int main(void)
 {
     extern uint8_t end[];
@@ -17,6 +19,9 @@ int main(void)
     if (!dc_save_selftest())
         return 1;
     printf("[selftest] VMU OK\n");
+    if (!dc_asm_selftest())
+        return 1;
+    printf("[selftest] ASM OK\n");
     dc_os_selftest(); /* el arranque del juego es la fase 2 */
     return 0;
 }

@@ -36,11 +36,17 @@ set_source_files_properties(${GAME}/musyx/runtime/snd_midictrl.c PROPERTIES COMP
 
 # --- Capa de Dreamcast y rutinas ASM del original ya escritas en C en el pc_port ----
 add_library(base OBJECT
-  src/main.c src/dc_os.c src/dc_save.c src/dc_selftest.c src/dc_switch.S
+  src/main.c src/dc_os.c src/dc_save.c src/dc_selftest.c src/dc_asmtest.c src/dc_switch.S src/dc_math.S src/dc_geom.S
   ${PC}/src/hle/pc_hle_asm_rewrites.c ${PC}/src/hle/pc_hle_closure_stubs.c
   ${PC}/src/hle/pc_hle_cog_vm.c ${PC}/src/hle/pc_cache_range.c ${PC}/src/hle/pc_libm_alias.c)
 target_include_directories(base PRIVATE include ${PC}/include ${PORTS}/include)
 target_compile_options(base PRIVATE $<$<COMPILE_LANGUAGE:C>:-O2 -fno-strict-aliasing -fwrapv -fno-math-errno>)
+
+# Lo que ya esta en ASM (dc_math.S): la version en C queda como ref_* para dc_asmtest.c.
+set_source_files_properties(${PC}/src/hle/pc_hle_asm_rewrites.c PROPERTIES COMPILE_DEFINITIONS
+  "math_scalar_util_3=ref_math_scalar_util_3;math_scalar_util_4=ref_math_scalar_util_4;math_scalar_util_5=ref_math_scalar_util_5;rle_zero_fill_writer=ref_rle_zero_fill_writer")
+set_source_files_properties(${GAME}/main/math/math_lib.c PROPERTIES COMPILE_DEFINITIONS
+  "vec3_normalize=ref_vec3_normalize;math_scalar_util_2=ref_math_scalar_util_2")
 
 # --- Datos del juego y alias de nombres -------------------------------------------
 # Los punteros a funcion de los datos necesitan saber que funciones existen: van despues de compilar.
