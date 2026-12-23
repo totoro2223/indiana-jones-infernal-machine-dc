@@ -98,44 +98,61 @@ static void unhandled(uint32_t w)
 /* --- combinador: se evalua en las esquinas y queda T0 * (m0 + m1*luz) + o0 + o1*luz --- */
 static float chan(uint32_t c, int i) { return ((c >> (24 - 8 * i)) & 255) * (1 / 255.0f); }
 
+/* Entrada comun a todos los selectores (0..5): combinado, T0, T1, PRIM, luz, ENV. */
+#define SEL(k, six) ((k) < 6 ? in[k] : (k) == 6 ? (six) : 0.0f)
+
 /* Alfa con los texeles a t0a, t1a y la luz a s. */
 static float cc_alpha(float ta, float tb, float s, int cyc2, float *first)
 {
-    float in[8] = { 0, ta, tb, chan(prim, 3), s, chan(env, 3), 1, 0 }, m[8], r;
-    memcpy(m, in, sizeof m);
-    m[0] = 0; m[6] = primlod * (1 / 255.0f);
-    r = (in[cc0 >> 12 & 7] - in[cc1 >> 12 & 7]) * m[cc0 >> 9 & 7] + in[cc1 >> 9 & 7];
+    float in[6] = { 0, ta, tb, chan(prim, 3), s, chan(env, 3) }, lod = primlod * (1 / 255.0f), r;
+    uint32_t a = cc0 >> 12 & 7, b = cc1 >> 12 & 7, c = cc0 >> 9 & 7, d = cc1 >> 9 & 7;
+    r = (SEL(a, 1) - SEL(b, 1)) * (c ? SEL(c, lod) : 0) + SEL(d, 1);
     if (first) *first = r;
     if (cyc2) { /* en el segundo ciclo TEXEL0 es el texel del azulejo siguiente */
-        in[0] = r; in[1] = tb; in[2] = ta; m[1] = tb; m[2] = ta;
-        r = (in[cc1 >> 21 & 7] - in[cc1 >> 3 & 7]) * m[cc1 >> 18 & 7] + in[cc1 & 7];
+        in[0] = r; in[1] = tb; in[2] = ta;
+        a = cc1 >> 21 & 7; b = cc1 >> 3 & 7; c = cc1 >> 18 & 7; d = cc1 & 7;
+        r = (SEL(a, 1) - SEL(b, 1)) * (c ? SEL(c, lod) : 0) + SEL(d, 1);
     }
     return r;
 }
 
+static float cc_mul(const float *in, uint32_t k, float first) /* el multiplicador tiene 32 entradas */
+{
+    if (k < 6) return in[k];
+    switch (k) {
+    case 7: return first;
+    case 8: case 9: case 11: return 1;
+    case 10: return chan(prim, 3);
+    case 12: return chan(env, 3);
+    case 14: return primlod * (1 / 255.0f);
+    }
+    return 0;
+}
+
 static float cc_color(int i, float ta, float tb, float s, int cyc2)
 {
-    float in[32] = { 0, ta, tb, chan(prim, i), s, chan(env, i) }, a[32], b[32], d[8], first, r;
-    cc_alpha(1, 1, 1, 0, &first);
-    in[7] = 0; in[8] = in[9] = 1; in[10] = chan(prim, 3); in[11] = 1; in[12] = chan(env, 3);
-    in[14] = primlod * (1 / 255.0f);
-    for (int k = 0; k < 2; k++) {
-        memcpy(a, in, 6 * 4); memset(a + 6, 0, 26 * 4); a[6] = 1;
-        memcpy(b, in, 6 * 4); memset(b + 6, 0, 26 * 4);
-        memcpy(d, in, 6 * 4); d[6] = 1; d[7] = 0;
-        if (!k) r = (a[cc0 >> 20 & 15] - b[cc1 >> 28 & 15]) * in[cc0 >> 15 & 31] + d[cc1 >> 15 & 7];
-        else    r = (a[cc0 >> 5 & 15] - b[cc1 >> 24 & 15]) * in[cc0 & 31] + d[cc1 >> 6 & 7];
-        if (!cyc2) break;
-        in[0] = r; in[1] = tb; in[2] = ta; in[7] = first;
+    float in[6] = { 0, ta, tb, chan(prim, i), s, chan(env, i) }, first, r;
+    r = (SEL(cc0 >> 20 & 15, 1) - SEL(cc1 >> 28 & 15, 0)) * cc_mul(in, cc0 >> 15 & 31, 0) + SEL(cc1 >> 15 & 7, 1);
+    if (cyc2) {
+        cc_alpha(1, 1, 1, 0, &first);
+        in[0] = r; in[1] = tb; in[2] = ta;
+        r = (SEL(cc0 >> 5 & 15, 1) - SEL(cc1 >> 24 & 15, 0)) * cc_mul(in, cc0 & 31, first) + SEL(cc1 >> 6 & 7, 1);
     }
     return r;
+}
+
+/* Un ciclo sin TEXEL1 en ningun selector: lo normal. */
+static int no_t1(int cyc2)
+{
+    return !cyc2 && (cc0 >> 20 & 15) != 2 && (cc1 >> 28 & 15) != 2 && (cc0 >> 15 & 31) != 2 && (cc1 >> 15 & 7) != 2
+        && (cc0 >> 12 & 7) != 2 && (cc1 >> 12 & 7) != 2 && (cc0 >> 9 & 7) != 2 && (cc1 >> 9 & 7) != 2;
 }
 
 static int tiny(float f) { return fabsf(f) < 0.004f; }
 
 static void compile_coef(int textured)
 {
-    int cyc2 = (om_h >> 20 & 3) == 1, i, add = 0, mul = 0, fast;
+    int cyc2 = (om_h >> 20 & 3) == 1, i, add = 0, mul = 0, fast, one = no_t1(cyc2);
     uint32_t p, a, b;
     memset(&c1, 0, sizeof c1);
     memset(&c2, 0, sizeof c2);
@@ -147,9 +164,12 @@ static void compile_coef(int textured)
         if (!textured) { c1.m0[i] = o0 * 255; c1.m1[i] = o1; }
         else {
             float m0 = cc_color(i, 1, 0, 0, cyc2) - o0, m1 = cc_color(i, 1, 0, 1, cyc2) - o1 - o0 - m0;
-            float n0 = cc_color(i, 0, 1, 0, cyc2) - o0, n1 = cc_color(i, 0, 1, 1, cyc2) - o1 - o0 - n0;
-            float x0 = cc_color(i, 1, 1, 0, cyc2) - o0 - m0 - n0;
-            float x1 = cc_color(i, 1, 1, 1, cyc2) - o0 - o1 - m0 - m1 - n0 - n1 - x0;
+            float n0 = 0, n1 = 0, x0 = 0, x1 = 0;
+            if (!one) {
+                n0 = cc_color(i, 0, 1, 0, cyc2) - o0; n1 = cc_color(i, 0, 1, 1, cyc2) - o1 - o0 - n0;
+                x0 = cc_color(i, 1, 1, 0, cyc2) - o0 - m0 - n0;
+                x1 = cc_color(i, 1, 1, 1, cyc2) - o0 - o1 - m0 - m1 - n0 - n1 - x0;
+            }
             c1.o0[i] = o0 * 255; c1.o1[i] = o1;
             if (!tiny(o0) || !tiny(o1)) c1.off = 1;
             if (!tiny(x0) || !tiny(x1)) { /* T0 * (M + X*T1) = T0*(M+X) * (T1*X/(M+X) + M/(M+X)) */

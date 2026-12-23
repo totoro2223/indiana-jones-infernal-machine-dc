@@ -85,6 +85,9 @@ static int ui_ready(void)
         ui.rect = (const UiRect *)(ui.img + h[4]);
         ui.file = (uint32_t)dc_data_table(8, &size) - h[3];
         if (!(ui.tex = calloc(h[1], sizeof *ui.tex))) return 0;
+        pvr_set_pal_format(PVR_PAL_ARGB8888); /* PAL8 en el banco 0 y PAL4 en el 63: grises con su alfa */
+        for (uint32_t i = 0; i < 256; i++) pvr_set_pal_entry(i, i * 0x01010101u);
+        for (uint32_t i = 0; i < 16; i++) pvr_set_pal_entry(1008 + i, i * 0x11111111u);
         ui.h = h;
     }
     return 1;
