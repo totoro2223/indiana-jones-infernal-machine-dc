@@ -163,3 +163,60 @@
      drive_ring_post_read(0, ctx->idx_handle, idx << 2, 4, ((u32 *)&ctx->read_offset));
      base = ((u32)ctx->read_offset);
      offset = base + 8;
+--- a/libjpeg/f5jpeg.c
++++ b/libjpeg/f5jpeg.c
+@@ -37,6 +37,10 @@
+ extern u8 jpeg_huff_decode(JpegCtx *ctx, u8 idx);
+ extern s32 jpeg_get_bits(JpegCtx *ctx, u8 nbits);
+ 
++/* Dreamcast: las fotos ya estan convertidas (UI.BIN); buf_start == 0 marca estos contextos. */
++extern u32 dc_ui_open(void *filename, s32 tw, s32 th, u16 *w, u16 *h);
++extern void dc_ui_tile(u32 key, s32 n, s32 tw, s32 th, u8 *dst);
++
+ JpegCtx *jpeg_open(void *filename, void *params, u8 *err_out) {
+     JpegCtx *ctx;
+     s32 done;
+@@ -44,6 +48,18 @@
+     ctx = (JpegCtx *)heap_alloc(0x1FE0, 0);
+     if (ctx == 0) goto err6;
+     mem_zero_dcache(ctx, 0x1FE0);
++    {
++        u8 *cfg = params;
++        u16 w, h;
++        ctx->cur = dc_ui_open(filename, cfg[0], cfg[1], &w, &h);
++        if (ctx->cur != 0) {
++            c_memcpy(ctx, params, 8);
++            ctx->width = w;
++            ctx->height = h;
++            *err_out = 0;
++            return ctx;
++        }
++    }
+     err = jpeg_reset_params(ctx, params);
+     if (err != 0) goto fail_err;
+     ctx->buf_start = (u32)res_load_by_name(filename);
+@@ -789,6 +805,10 @@
+     u8 px;
+     s32 row_swiz;
+     u16 sx, sy;
++    if (ctx->buf_start == 0) {
++        dc_ui_tile(ctx->cur, ctx->cur_y++, ctx->param_w, ctx->param_h, dst);
++        return 1;
++    }
+     if (*(u32 *)&ctx->tile_x == *(u32 *)&ctx->width) return 0;
+     if ((s32)ctx->decoded_y < (s32)(ctx->tile_y + ctx->tile_h)) {
+         s16 remain = ctx->decoded_y - ctx->tile_y;
+--- a/main/gfx/coldtbl_tex.c
++++ b/main/gfx/coldtbl_tex.c
+@@ -2561,6 +2561,11 @@
+         rec->tex_off = off;
+         if (!(texFormatWord & 0x20000)) {
+             off = texture_upload_mip_levels_swizzled(off, texFormatWord, texWidthWord, texHeightWord, texFmtByteWord, pTexWordArr, pPaletteBuf);
++            {   /* etiqueta de dc_ui_tile en vez de texeles: tal cual */
++                extern int dc_ui_is_tag(u32 *p);
++                u32 *tag = (u32 *)pTexWordArr[0];
++                if (tag != 0 && dc_ui_is_tag(tag)) c_memcpy((void *)rec->tex_off, tag, 16);
++            }
+             if (texFormatWord & 0x08000000) {
+                 off = texture_upload_mip_levels_swizzled(off, 4, (u32)texWidthWord >> mipLevelsWord, (u32)texHeightWord >> mipLevelsWord, 1, pTexWordArr + 1, 0);
+             } else if (texFormatWord & 0x04000000) {

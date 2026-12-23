@@ -1,6 +1,7 @@
 /* Texturas en VRAM: las de nivel llegan hechas de TEX.BIN; las demas (HUD, letras, fondos
  * JPEG, capturas) se convierten de su formato de N64 y viven en una cache. */
 #include <kos.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "dc_data.h"
@@ -14,8 +15,8 @@ static const Dir *g_dir;
 static uint32_t g_ndir;
 static pvr_ptr_t *g_lvl; /* por id */
 
-#define WAYS 4
-#define SETS 64
+#define WAYS 16
+#define SETS 32
 static struct Rt { uint32_t hash; pvr_ptr_t ptr; uint32_t frame; DcTex t; } g_rt[SETS][WAYS];
 static uint32_t g_frame = 4;
 
@@ -55,6 +56,41 @@ int dc_tex_need(int id)
     return dir_ready() && (uint32_t)id < g_ndir && g_dir[id].size && !g_lvl[id];
 }
 
+/* --- interfaz: UI.DIR (tabla 6) y la parte de UI.BIN que cierra MENU.BIN -------------------- */
+typedef struct { uint32_t key, key2; uint16_t w, h, tw, th, kind, n; uint32_t first; } UiImage;
+typedef struct { uint16_t tex; uint8_t x, y, w, h; } UiRect;
+typedef struct { pvr_ptr_t ptr; uint32_t frame; int asked; } UiTex;
+static struct { const uint32_t *h; const Dir *dir; const UiImage *img; const UiRect *rect; UiTex *tex; uint32_t file; } ui;
+#define JOBS 2
+#define UI_MAX 32768 /* la mayor de UI.BIN; en el monton no queda sitio */
+static struct { DcRead r; int tex; } g_job[JOBS];
+static uint8_t g_buf[JOBS][UI_MAX] __attribute__((aligned(32)));
+
+static int ui_ready(void)
+{
+    if (!ui.h) {
+        uint32_t size;
+        const uint32_t *h = dc_data_table ? (const uint32_t *)dc_data_table(6, &size) : NULL;
+        if (!h || h[0] != 0x49554A49) return 0;
+        ui.dir = (const Dir *)(h + 8);
+        ui.img = (const UiImage *)(ui.dir + h[1]);
+        ui.rect = (const UiRect *)(ui.img + h[4]);
+        ui.file = (uint32_t)dc_data_table(8, &size) - h[3];
+        if (!(ui.tex = calloc(h[1], sizeof *ui.tex))) return 0;
+        ui.h = h;
+    }
+    return 1;
+}
+
+static const UiImage *ui_find(uint32_t key, uint32_t key2, int tw, int th)
+{
+    for (uint32_t i = 0; ui_ready() && i < ui.h[4]; i++) {
+        const UiImage *m = &ui.img[i];
+        if (m->key == key && m->key2 == key2 && m->tw == tw && m->th == th) return m;
+    }
+    return NULL;
+}
+
 /* Suelta la textura de cache que lleva mas tiempo sin usarse; nunca las del fotograma que
  * se esta dibujando ni las del que se esta viendo. */
 static int evict(void)
@@ -63,6 +99,18 @@ static int evict(void)
     for (int i = 0; i < SETS * WAYS; i++) {
         struct Rt *r = &g_rt[i / WAYS][i % WAYS];
         if (r->ptr && g_frame - r->frame > 2 && (!old || r->frame < old->frame)) old = r;
+    }
+    if (ui.h) {
+        UiTex *u = NULL;
+        for (uint32_t i = 0; i < ui.h[1]; i++) {
+            UiTex *t = &ui.tex[i];
+            if (t->ptr && g_frame - t->frame > 2 && (!u || t->frame < u->frame)) u = t;
+        }
+        if (u && (!old || u->frame < old->frame)) {
+            pvr_mem_free(u->ptr);
+            u->ptr = NULL;
+            return 1;
+        }
     }
     if (!old) return 0;
     pvr_mem_free(old->ptr);
@@ -104,7 +152,106 @@ int dc_tex_level(int id, DcTex *out)
 }
 
 /* --- cache de texturas convertidas ------------------------------------------------- */
-void dc_tex_frame(void) { g_frame++; }
+/* Sube a VRAM lo que ya trajo el lector. Fuera de la escena: usa las colas de almacenamiento. */
+static void ui_pump(void)
+{
+    for (int i = 0; i < JOBS; i++) {
+        UiTex *t = &ui.tex[g_job[i].tex];
+        if (!g_job[i].r.dst || !g_job[i].r.done) continue;
+        if (g_job[i].r.done > 0 && (t->ptr = vram(g_job[i].r.len))) {
+            pvr_txr_load(g_job[i].r.dst, t->ptr, g_job[i].r.len);
+            t->frame = g_frame;
+        }
+        g_job[i].r.dst = NULL;
+        t->asked = 0;
+    }
+}
+
+static int ui_ask(int n) /* 0 = no hay sitio para otra lectura */
+{
+    const Dir *d = &ui.dir[n];
+    UiTex *t = &ui.tex[n];
+    if (t->ptr || t->asked || d->size > UI_MAX) return 1;
+    for (int i = 0; i < JOBS; i++)
+        if (!g_job[i].r.dst) {
+            g_job[i].tex = n;
+            g_job[i].r = (DcRead){ .file = "MENU.BIN", .off = ui.file + d->off, .len = d->size, .dst = g_buf[i], .urgent = 1 };
+            t->asked = 1;
+            dc_read_async(&g_job[i].r);
+            return 1;
+        }
+    return 0;
+}
+
+/* libjpeg/f5jpeg.c: el juego abre una foto y pide sus casillas en orden. En vez de decodificarla
+ * se deja en cada casilla una etiqueta, y su textura viene ya hecha del disco. */
+extern void *dir_tree_find_entry_by_name(int slot, const char *name);
+extern struct { uint8_t pad[0x20]; uint32_t image, base, nodes; uint16_t inhibit; uint8_t active, pad2; } drive_slot_entries[2];
+extern void dc_spin(void);
+#define UI_TAG 0x544A5549
+
+uint32_t dc_ui_open(const char *name, int tw, int th, uint16_t *w, uint16_t *h)
+{
+    for (int i = 0; i < 2 && ui_ready(); i++) {
+        const uint32_t *e = drive_slot_entries[i].active ? dir_tree_find_entry_by_name(i, name) : NULL;
+        uint32_t key, k;
+        if (!e) continue;
+        key = drive_slot_entries[i].base + e[0] - 0xb010c290u;
+        for (k = 0; k < ui.h[4]; k++) {
+            const UiImage *m = &ui.img[k];
+            if ((m->key == key || m->key2 == key) && m->tw == tw && m->th == th) {
+                *w = m->w; *h = m->h;
+                return key;
+            }
+        }
+    }
+    printf("[tex] %s (%dx%d) no esta en UI.DIR\n", name, tw, th);
+    return 0;
+}
+
+void dc_ui_tile(uint32_t key, int n, int tw, int th, uint32_t *dst)
+{
+    const UiImage *m = ui_find(key, 0, tw, th);
+    if (m && n < m->n) /* aqui se puede esperar al disco; al dibujar, no */
+        while (!ui_ask(ui.rect[m->first + n].tex)) {
+            ui_pump();
+            dc_spin();
+        }
+    dst[0] = UI_TAG;
+    dst[1] = key;
+    dst[2] = n | tw << 16 | th << 24;
+    dst[3] = ~key;
+}
+
+int dc_ui_is_tag(const uint32_t *p) { return ((uint32_t)p & 0xFF000003) == 0x8C000000 && p[0] == UI_TAG && p[1] == ~p[3]; }
+
+/* 0 = todavia no esta en VRAM. alpha: casilla de la imagen que le pone el alfa, o NULL. */
+int dc_tex_ui(const uint32_t *p, const uint32_t *alpha, DcTex *out)
+{
+    int tw = p[2] >> 16 & 255, th = p[2] >> 24;
+    const UiImage *m = ui_find(p[1], alpha ? alpha[1] : 0, tw, th);
+    const UiRect *r;
+    const Dir *d;
+    UiTex *t;
+    if (!m || (p[2] & 0xFFFF) >= m->n) return 0;
+    r = &ui.rect[m->first + (p[2] & 0xFFFF)];
+    d = &ui.dir[r->tex];
+    t = &ui.tex[r->tex];
+    t->frame = g_frame;
+    if (!t->ptr) { ui_ask(r->tex); return 0; }
+    out->mode3 = d->pvr | to_pvr_txr_ptr(t->ptr);
+    out->us = log2sz(d->w); out->vs = log2sz(d->h);
+    out->alpha = d->flags & 3;
+    out->su = (float)r->w / (d->w * tw); out->sv = (float)r->h / (d->h * th);
+    out->u0 = (float)r->x / d->w; out->v0 = (float)r->y / d->h;
+    return 1;
+}
+
+void dc_tex_frame(void)
+{
+    g_frame++;
+    if (ui.h) ui_pump();
+}
 
 static uint32_t mix(uint32_t h, uint32_t v) { h = (h ^ v) * 0x9E3779B1u; return h ^ (h >> 15); }
 

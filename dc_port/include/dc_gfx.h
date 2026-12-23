@@ -20,8 +20,8 @@ typedef struct {
     uint32_t us_walk;                             /* CPU: recorrer la lista y emitir */
     uint32_t us_wait;                             /* espera al PVR */
 } DcGfxStats;
-extern DcGfxStats dc_gfx_stats;
-extern volatile uint32_t dc_gfx_frames; /* cuadros presentados */ /* del ultimo fotograma */
+extern DcGfxStats dc_gfx_stats;            /* del ultimo fotograma */
+extern volatile uint32_t dc_gfx_frames;    /* cuadros presentados */
 extern uint32_t dc_gfx_unhandled[8]; /* primeros comandos sin tratar (w0) desde el arranque */
 
 /* --- entre dc_naboo.c y dc_tex.c -------------------------------------------------- */
@@ -37,6 +37,7 @@ typedef struct {
     uint8_t us, vs;    /* tamano para la cabecera (0 = 8 ... 7 = 1024) */
     uint8_t alpha;     /* 0 opaca, 1 recorte, 2 alfa de la textura */
     float su, sv;      /* texeles de N64 -> 0..1 */
+    float u0, v0;      /* esquina del rectangulo, si comparte textura */
 } DcTex;
 
 /* Un azulejo del RDP con sus texeles en RAM. */
@@ -52,4 +53,9 @@ int dc_tex_level(int id, DcTex *out); /* 0 = no esta en VRAM */
 /* alpha: azulejo del que sale el alfa (T1), o NULL. */
 int dc_tex_runtime(const DcTile *t, const DcTile *alpha, DcTex *out);
 void dc_tex_frame(void);
+/* Interfaz ya convertida (UI.DIR): f5jpeg.c deja etiquetas en lugar de texeles. */
+uint32_t dc_ui_open(const char *name, int tw, int th, uint16_t *w, uint16_t *h); /* clave, o 0 */
+void dc_ui_tile(uint32_t key, int n, int tw, int th, uint32_t *dst);
+int dc_ui_is_tag(const uint32_t *p);
+int dc_tex_ui(const uint32_t *p, const uint32_t *alpha, DcTex *out);
 #endif

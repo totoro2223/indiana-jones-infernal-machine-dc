@@ -227,6 +227,12 @@ static int tile_tex(int n, int alpha_from, DcTex *out, float uv[4])
     DcTile d, al;
     int id;
     if (!tile_get(t, &d)) return 0;
+    out->u0 = out->v0 = 0;
+    if (dc_ui_is_tag((const uint32_t *)d.texels)) {
+        const uint32_t *a = alpha_from >= 0 && tile_get(&tiles[alpha_from & 7], &al) ? (const uint32_t *)al.texels : NULL;
+        if (!dc_tex_ui((const uint32_t *)d.texels, a && dc_ui_is_tag(a) ? a : NULL, out)) return 0;
+        goto coords;
+    }
     id = ((uint32_t)d.texels & 3) ? -1 : dc_tex_tag_id((const uint32_t *)d.texels);
     if (id >= 0) {
         if (!dc_tex_level(id, out)) return 0;
@@ -235,10 +241,11 @@ static int tile_tex(int n, int alpha_from, DcTex *out, float uv[4])
         int two_tiles = alpha_from >= 0 && tile_get(&tiles[alpha_from & 7], &al);
         if (!dc_tex_runtime(&d, two_tiles ? &al : NULL, out)) return 0;
     }
+coords:
     uv[0] = shift(t->shs) * out->su;
-    uv[1] = (half - t->sl * 0.25f) * out->su;
+    uv[1] = (half - t->sl * 0.25f) * out->su + out->u0;
     uv[2] = shift(t->sht) * out->sv;
-    uv[3] = (half - t->tl * 0.25f) * out->sv;
+    uv[3] = (half - t->tl * 0.25f) * out->sv + out->v0;
     return 1;
 }
 
