@@ -2,6 +2,7 @@
 
     python convert_tex.py <ijim_usa.z64> <salida>           # TEX.BIN, TEX.DIR, presupuesto y laminas
     python convert_tex.py <ijim_usa.z64> <salida> --check   # relee lo escrito y lo compara con la ROM
+    python convert_tex.py <ijim_usa.z64> <salida> --bump [--check]   # relieve: BUMP.BIN, BUMP.DIR y laminas
 
 TEX.DIR (little-endian): 'IJTX', u32 cantidad, u32 bytes de TEX.BIN, u32 0, y por id de textura:
     u32 offset, u32 size     en TEX.BIN, multiplos de 32: se copia tal cual a la VRAM
@@ -16,6 +17,10 @@ TEX.DIR (little-endian): 'IJTX', u32 cantidad, u32 bytes de TEX.BIN, u32 0, y po
     u16 w, h, n64_w, n64_h   del PowerVR y de la N64: las UV de la N64 van en texeles de n64_w/n64_h
     u32 w0, w1               cabecera original: color del material en w1 >> 16 (565), alfa en w0 & 63
                              si w0 & 0x100, etc.
+
+BUMP.DIR: 'IJBM', u32 cantidad, u32 bytes de BUMP.BIN, u32 0, y por id de textura u32 offset, size, pvr. size 0:
+sin relieve. Mide y repite como su textura; cada texel es elevacion << 8 | giro (de u hacia v). Solo lo tienen
+las texturas de la geometria de las salas.
 
 El id es el de level/toff. Cada nivel nombra sus texturas por la posicion en su lista level/lNN/trlc."""
 import collections
@@ -33,7 +38,7 @@ GCC = os.environ.get('HOST_GCC', r'D:\DreamSDK\mingw64\bin\gcc.exe')
 LEVELS = 17
 RGBA16, RGBA32, I4 = 2, 3, 4
 ENTRY = '<4I4H2I'
-MIP, VQ, ARGB4444 = 1 << 31, 1 << 30, 2 << 27
+MIP, VQ, RGB565, ARGB4444, BUMP, PAL4, PAL8 = 1 << 31, 1 << 30, 1 << 27, 2 << 27, 4 << 27, 5 << 27, 6 << 27
 VQ_MIN = 2048    # texeles; por debajo el libro de codigos ocupa mas que la textura en 16 bits
 VQ_PSNR = 32.0   # dB; la que no llega se queda en 16 bits
 FREE_KB = 8192 - 1200 - 2048  # VRAM sin los dos framebuffers ni ~2 MB de listas y vertices
@@ -208,8 +213,16 @@ def mip_chain(levels):
 
 
 def pack16(rgba, fmt):
-    """RGBA8 -> ARGB1555 o ARGB4444, al mas cercano."""
+    """RGBA8 -> ARGB1555, RGB565 o ARGB4444, al mas cercano."""
+    if fmt == BUMP:  # normales: x, y, z = 128 +- 127
+        n = rgba[..., :3].astype(float) - 128
+        up = np.arctan2(n[..., 2], np.hypot(n[..., 0], n[..., 1])) * 255 / (np.pi / 2) + 0.5
+        turn = np.arctan2(n[..., 1], n[..., 0]) * 128 / np.pi + 0.5
+        return np.clip(up, 0, 255).astype(np.uint16) << 8 | np.floor(turn).astype(int).astype(np.uint16) & 255
     c = rgba.astype(np.uint16)
+    if fmt == RGB565:
+        c = (c.astype(np.uint32) * (31, 63, 31, 0) + 127) // 255
+        return (c[..., 0] << 11 | c[..., 1] << 5 | c[..., 2]).astype(np.uint16)
     if fmt == ARGB4444:
         c = (c * 15 + 127) // 255
         return c[..., 3] << 12 | c[..., 0] << 8 | c[..., 1] << 4 | c[..., 2]
@@ -240,15 +253,19 @@ def encode_vq(lib, levels, fmt, opaque):
             b = l.reshape(h // 2, 2, w // 2, 2, 4).transpose(0, 2, 3, 1, 4).reshape(-1, 4, 4)
             blocks.append(b[order(w // 2, h // 2)])
     flat = np.ascontiguousarray(np.concatenate(blocks))
-    bits = bytes([15] * 4 if fmt == ARGB4444 else [31, 31, 31, 1])
+    bits = bytes({ARGB4444: [15] * 4, RGB565: [31, 63, 31, 1], BUMP: [255] * 4}.get(fmt, [31, 31, 31, 1]))
     book, index = np.zeros((256, 4, 4), np.uint8), np.zeros(len(flat), np.uint8)
     assert lib.vq(flat.ctypes.data, len(flat), len(blocks[0]), bits, ctypes.c_float(0 if opaque else 1),
                   book.ctypes.data, index.ctypes.data)
     b = book.astype(np.uint16)
     if opaque:
         b[..., 3] = bits[3]
-    if fmt == ARGB4444:
+    if fmt == BUMP:
+        b = pack16(b, fmt)
+    elif fmt == ARGB4444:
         b = b[..., 3] << 12 | b[..., 0] << 8 | b[..., 1] << 4 | b[..., 2]
+    elif fmt == RGB565:
+        b = b[..., 0] << 11 | b[..., 1] << 5 | b[..., 2]
     else:
         b = b[..., 3] << 15 | b[..., 0] << 10 | b[..., 1] << 5 | b[..., 2]
     parts = np.split(index, np.cumsum([len(x) for x in blocks])[:-1])
@@ -256,7 +273,8 @@ def encode_vq(lib, levels, fmt, opaque):
 
 
 def decode_pvr(data, pvr, w, h):
-    """El nivel grande de vuelta a RGBA8. A proposito no usa order(): recorre bit a bit."""
+    """El nivel grande de vuelta a RGBA8. A proposito no usa order(): recorre bit a bit.
+    PAL4 y PAL8 (sin mipmaps): la paleta es la rampa de grises, que vale tambien de alfa."""
     bw, bh = (w // 2, h // 2) if pvr & VQ else (w, h)
     y, x = np.mgrid[0:bh, 0:bw]
     at, shift, b = np.zeros_like(x), 0, 0
@@ -268,6 +286,11 @@ def decode_pvr(data, pvr, w, h):
             at |= (x >> b & 1) << shift
             shift += 1
         b += 1
+    fmt = pvr & 7 << 27
+    if fmt in (PAL4, PAL8):
+        c = np.frombuffer(data, np.uint8)
+        c = (c[at >> 1] >> (at & 1) * 4 & 15) * 17 if fmt == PAL4 else c[at]
+        return np.repeat(c[..., None], 4, -1).astype(np.uint8)
     small = sum(4 ** k for k in range(b)) if pvr & MIP else 0  # texeles (o bloques) de los niveles menores
     if pvr & VQ:
         if pvr & MIP:
@@ -278,7 +301,12 @@ def decode_pvr(data, pvr, w, h):
         c[::2, ::2], c[1::2, ::2], c[::2, 1::2], c[1::2, 1::2] = (blk[..., k] for k in range(4))
     else:
         c = np.frombuffer(data, '<u2', w * h, (small + 3) * 2 if pvr & MIP else 0)[at]
-    if pvr & ARGB4444:
+    if fmt == BUMP:
+        return np.stack([c >> 8, c & 255], -1).astype(np.uint8)
+    if fmt == RGB565:
+        r, g, b = c >> 11, c >> 5 & 63, c & 31
+        return np.stack([r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2, np.full_like(c, 255)], -1).astype(np.uint8)
+    if fmt == ARGB4444:
         return np.stack([(c >> s & 15) * 17 for s in (8, 4, 0, 12)], -1).astype(np.uint8)
     five = [c >> s & 31 for s in (10, 5, 0)]
     return np.stack([v << 3 | v >> 2 for v in five] + [(c >> 15) * 255], -1).astype(np.uint8)
@@ -464,10 +492,177 @@ def check(src, entries, data):
     return 1 if bad else 0
 
 
+# ---- Relieve ----
+
+FLAT_RANGE = 14    # niveles de brillo entre los percentiles 5 y 95; con menos se queda lisa
+
+
+def bump_normals(levels, w0, w1):
+    """Las normales de una textura (h, w, 3) segun su brillo, o None si no merece relieve. Metodo de
+    trx2-dc/src/platform/dreamcast/render/bump_page.h, con sus constantes: las lineas oscuras y estrechas se
+    hunden, el sombreado ancho no cuenta y la pendiente vale segun lo coherente que sea alrededor."""
+    px = levels[0].astype(int)
+    h, w = px.shape[:2]
+    luma = (px[..., 0] * 77 + px[..., 1] * 151 + px[..., 2] * 28) >> 8
+    lo, hi = np.percentile(luma, (5, 95))
+    # con alfa, animadas o con efecto (agua, lava), pequenas y lisas: sin relieve
+    if alpha_kind(w0, w1) or w0 >> 27 or w1 >> 9 & 7 or min(w, h) < 32 or hi - lo < FLAT_RANGE:
+        return None
+    edges = ['edge' if w0 & 0x4000 else 'wrap', 'edge' if w0 & 0x2000 else 'wrap']  # T, S
+
+    def filtered(a, r, f):
+        for axis in (0, 1):
+            q = min(r, a.shape[axis] // 2 - 1)
+            pad = [(0, 0), (0, 0)]
+            pad[axis] = q, q
+            a = f(np.lib.stride_tricks.sliding_window_view(np.pad(a, pad, edges[axis]), 2 * q + 1, axis), -1)
+        return a
+
+    def around(a):
+        return np.pad(np.pad(a, ((1, 1), (0, 0)), edges[0]), ((0, 0), (1, 1)), edges[1])
+
+    luma = 1 + (luma - luma.min()) * 254 / (luma.max() - luma.min())
+    med = np.median(np.lib.stride_tricks.sliding_window_view(around(luma), (3, 3)).reshape(h, w, 9), -1)
+    broad, soft = filtered(med, 24, np.mean), filtered(med, 6, np.mean)
+    valley = filtered(filtered(med, 4, np.max), 4, np.min) - med
+    d = 0.3 * (med - broad) + (soft - broad) - 1.3 * valley
+    z = np.clip(128 + np.clip(112 / max(np.percentile(np.abs(d), 99), 1), 0.5, 6) * d, 1, 255)
+
+    p = around(z)
+    row, col = p[:-2] + 2 * p[1:-1] + p[2:], p[:, :-2] + 2 * p[:, 1:-1] + p[:, 2:]
+    x, y = -(row[:, 2:] - row[:, :-2]) * 3 / 255, -(col[2:] - col[:-2]) * 3 / 255
+    xx, yy, xy = (filtered(v, 4, np.mean) for v in (x * x, y * y, x * y))
+    coherence = np.hypot(xx - yy, 2 * xy) / np.maximum(xx + yy, 1e-9)
+    k = 0.25 + 0.75 * np.clip((coherence - 0.1) / 0.4, 0, 1)
+    size = np.hypot(x, y) * k
+    size1 = size * np.clip(0.8 / max(np.percentile(size, 90), 0.02), 0.7, 5)
+    k = k * 3 * np.tanh(1.8 * size1 / 3) / np.maximum(size, 1e-6)
+    n = np.stack([x * k, y * k, np.ones((h, w))], -1)
+    return n / np.linalg.norm(n, axis=-1, keepdims=True)
+
+
+def normal_mips(n):
+    """Las normales como RGBA8 (128 +- 127) y sus mipmaps."""
+    out = []
+    while True:
+        out.append(np.concatenate([np.round(n * 127) + 128, np.full(n.shape[:2] + (1,), 255)], -1).astype(np.uint8))
+        s = n.shape[0] // 2
+        if n.shape[0] != n.shape[1] or not s:
+            return out
+        n = n.reshape(s, 2, s, 2, 3).mean((1, 3))
+        n = n / np.linalg.norm(n, axis=-1, keepdims=True)
+
+
+def room_textures(src):
+    return sorted(set().union(*src.rooms))
+
+
+def convert_bump(src, out):
+    lib, pos = build_lib(out), 0
+    entries = [(0, 0, 0)] * src.count
+    with open(os.path.join(out, 'BUMP.BIN'), 'wb') as f:
+        for i in room_textures(src):
+            w0, w1, levels = src.decode(i)
+            n = bump_normals(levels, w0, w1)
+            if n is None:
+                continue
+            levels = normal_mips(n)
+            pvr, big = BUMP | (MIP if len(levels) > 1 else 0), n.shape[0] * n.shape[1] >= VQ_MIN
+            data = encode_vq(lib, levels, BUMP, True) if big else encode16(levels, BUMP)
+            entries[i] = pos, len(data), pvr | (VQ if big else 0)
+            f.write(data)
+            pos += len(data)
+    with open(os.path.join(out, 'BUMP.DIR'), 'wb') as f:
+        f.write(struct.pack('<4s3I', b'IJBM', src.count, pos, 0) + b''.join(struct.pack('<3I', *e) for e in entries))
+
+
+def bump_vectors(sr):
+    """Texeles de relieve ya leidos -> normales."""
+    s, r = sr[..., 0] * np.pi / 510, sr[..., 1] * np.pi / 128
+    return np.stack([np.cos(s) * np.cos(r), np.cos(s) * np.sin(r), np.sin(s)], -1)
+
+
+def check_bump(src, out):
+    from PIL import Image
+    d = open(os.path.join(out, 'BUMP.DIR'), 'rb').read()
+    magic, count, total, _ = struct.unpack_from('<4s3I', d)
+    data = open(os.path.join(out, 'BUMP.BIN'), 'rb').read()
+    bumps, (tex, _) = list(struct.iter_unpack('<3I', d[16:])), load(out)
+    bad, pos, errors, kept, kinds = [], 0, [], {}, collections.Counter()
+    if magic != b'IJBM' or count != src.count or len(bumps) != count or total != len(data):
+        bad.append('cabecera')
+    # Una loma redonda: a su derecha la normal mira a +u (giro 0) y debajo a +v (giro 64)
+    y, x = np.mgrid[-32:32, -32:32]
+    hill = np.repeat((200 * np.exp(-(x * x + y * y) / 100) + 20)[..., None], 4, -1).astype(np.uint8)
+    hill = decode_pvr(encode16(normal_mips(bump_normals([hill], 0x6000, 0)), BUMP), BUMP | MIP, 64, 64)
+    turn = [int(hill[r, c, 1]) for r, c in ((32, 40), (40, 32), (32, 24), (24, 32))]
+    if any(abs((t - want + 128) % 256 - 128) > 12 for t, want in zip(turn, (0, 64, 128, 192))):
+        bad.append(f'orientacion: {turn}')
+    rooms = set(room_textures(src))
+    for i, (off, size, pvr) in enumerate(bumps):
+        if not size:
+            if i in rooms:
+                w0, w1, levels = src.decode(i)
+                if bump_normals(levels, w0, w1) is not None:
+                    bad.append(f'{i}: falta')
+            continue
+        w0, w1, levels = src.decode(i)
+        want = bump_normals(levels, w0, w1)
+        h, w = levels[0].shape[:2]
+        cells = w * h // 4 if pvr & VQ else w * h
+        chain = sum(4 ** k for k in range(cells.bit_length() // 2 + 1)) if w == h else cells
+        need = 2048 + chain + (w == h) if pvr & VQ else 2 * chain + 6 * (w == h)
+        if want is None or off != pos or (w, h) != tex[i][4:6] or size != need + 31 & ~31 or bool(pvr & MIP) != (w == h):
+            bad.append(f'{i}: entrada')
+            continue
+        pos = off + size
+        got = bump_vectors(decode_pvr(data[off:off + size], pvr, w, h).astype(float))
+        angle = np.degrees(np.arccos(np.clip((got * want).sum(-1), -1, 1)))
+        errors.append((angle.mean(), i))
+        if angle.mean() > 15 or not pvr & VQ and angle.max() > 1.5:
+            bad.append(f'{i}: {angle.mean():.1f} grados de media, {angle.max():.1f} de maximo')
+        kinds['VQ' if pvr & VQ else '16 bits'] += 1
+        light = np.clip(got @ np.array([-0.5, -0.5, 0.7071]), 0, 1)  # luz arriba a la izquierda
+        kept[i] = levels[0][..., :3], np.repeat((light * 255)[..., None], 3, -1).astype(np.uint8)
+    if pos != len(data):
+        bad.append('BUMP.BIN no acaba en la ultima entrada')
+    errors.sort()
+    print(f'{len(errors)} relieves de {len(rooms)} texturas de sala, {len(data)} bytes: {dict(kinds)}; error medio '
+          f'{np.mean([e for e, _ in errors]):.1f} grados, peores: ' + ', '.join(f'{e:.1f} {i}' for e, i in errors[:-6:-1]))
+    print('nivel  relieves  KB  VRAM libre antes y despues (sin contar la interfaz)')
+    os.makedirs(os.path.join(out, 'sheets'), exist_ok=True)
+    for n, ids in enumerate(src.lists):
+        mine = [i for i in dict.fromkeys(ids) if i in kept]
+        size, free = sum(bumps[i][1] for i in mine) / 1024, FREE_KB - sum(tex[i][1] for i in ids) / 1024
+        print(f'{n:5} {len(mine):9} {size:4.0f} {free:6.0f} {free - size:6.0f}')
+        if size > free:
+            bad.append(f'l{n:02}: no cabe')
+        width, x, y, row, spots = 2064, 0, 0, 0, []
+        for i in mine:
+            h, w = kept[i][0].shape[:2]
+            if x + 2 * w > width:
+                x, y, row = 0, y + row + 2, 0
+            spots.append((i, x, y))
+            x, row = x + 2 * w + 2, max(row, h)
+        page = np.zeros((y + row, width, 3), np.uint8)
+        for i, x, y in spots:
+            h, w = kept[i][0].shape[:2]
+            page[y:y + h, x:x + 2 * w] = np.concatenate(kept[i], 1)
+        Image.fromarray(page).save(os.path.join(out, 'sheets', f'bump_l{n:02}.png'))
+    for b in bad[:20]:
+        print('MAL', b)
+    print('FALLA' if bad else 'OK', len(bad))
+    return 1 if bad else 0
+
+
 def main():
-    if len(sys.argv) not in (3, 4) or sys.argv[3:] not in ([], ['--check']):
+    if sys.argv[3:] not in ([], ['--check'], ['--bump'], ['--bump', '--check']):
         sys.exit(__doc__)
     src, out = Source(sys.argv[1]), sys.argv[2]
+    if '--bump' in sys.argv:
+        if '--check' not in sys.argv:
+            convert_bump(src, out)
+        sys.exit(check_bump(src, out))
     if sys.argv[3:]:
         sys.exit(check(src, *load(out)))
     os.makedirs(out, exist_ok=True)

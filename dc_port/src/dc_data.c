@@ -10,6 +10,7 @@
 #include "dc_data.h"
 
 #define LEVELS 17
+#define TABLES 10
 #define PAD32(n) (((n) + 31) & ~31u)
 #define SECTOR(n) (((n) + 2047) & ~2047u)
 #define ARENA (4300 * 1024) /* datos de dos niveles mas lo nuevo del siguiente (peor caso: make_disc.py) */
@@ -114,41 +115,44 @@ static int read_cancel(DcRead *r)
 typedef struct { uint32_t cart, off, size; } Item;
 typedef struct { uint8_t *base; Item *items; int n; } Bundle;
 static Bundle g_common, g_menu;
-static const uint8_t *g_table[7];
-static uint32_t g_table_size[7];
+static const uint8_t *g_table[TABLES];
+static uint32_t g_table_size[TABLES];
 static uint8_t *g_arena;
 
-/* Lee un paquete IJCM; el ultimo tramo de COMMON (muestras comunes) va a la arena. */
-static int load_bundle(Bundle *b, const char *file, int common)
+/* Lee un paquete IJCM. Lo que cierra COMMON (interfaz y muestras: tablas 7 y 4) va a la arena, y el
+ * resto de la interfaz (tabla 8, cierra MENU) no se lee: dc_data_table da su posicion en el archivo. */
+static int load_bundle(Bundle *b, const char *file)
 {
-    static uint8_t head[SECTOR(8 + 256 * 12)] __attribute__((aligned(32)));
-    uint32_t n, first, last;
-    int i;
+    static uint8_t head[SECTOR(8 + 512 * 12)] __attribute__((aligned(32)));
+    uint32_t n, i, first, keep, last;
     if (read_file(file, 0, sizeof head, head) < 0 || memcmp(head, "IJCM", 4))
         return 0;
     n = ((uint32_t *)head)[1];
-    if (n > 256)
+    if (!n || n > 512)
         return 0;
     b->items = malloc(n * sizeof(Item));
     memcpy(b->items, head + 8, n * sizeof(Item));
     b->n = n;
     first = b->items[0].off & ~2047u;
-    last = common ? b->items[n - 1].off : b->items[n - 1].off + PAD32(b->items[n - 1].size);
-    b->base = memalign(32, last - first);
-    if (!b->base || read_file(file, first, last - first, b->base) < 0)
+    for (i = 0; i < n && b->items[i].cart != 0x80000007u && b->items[i].cart != 0x80000008u; i++)
+        ;
+    last = b->items[n - 1].off + PAD32(b->items[n - 1].size);
+    keep = i < n ? b->items[i].off : last;
+    b->base = memalign(32, keep - first);
+    if (!b->base || read_file(file, first, keep - first, b->base) < 0)
         return 0;
     b->base -= first;
-    if (common && read_file(file, last, PAD32(b->items[n - 1].size), g_arena) < 0)
+    if (i < n && b->items[i].cart == 0x80000007u && (last - keep > ARENA || read_file(file, keep, last - keep, g_arena) < 0))
         return 0;
-    for (i = 0; i < (int)n; i++)
-        if (b->items[i].cart >> 31) {
-            int t = b->items[i].cart & 0xff;
-            if (t < 7) {
-                g_table[t] = i == (int)n - 1 && common ? g_arena : b->base + b->items[i].off;
-                g_table_size[t] = b->items[i].size;
-            }
-            b->items[i].size = 0; /* no es un tramo del cartucho */
+    for (i = 0; i < n; i++) {
+        Item *it = &b->items[i];
+        uint32_t t = it->cart & 0xff;
+        if (it->cart >> 31 && t < TABLES) {
+            g_table[t] = t == 8 ? (const uint8_t *)it->off : it->off >= keep ? g_arena + (it->off - keep) : b->base + it->off;
+            g_table_size[t] = it->size;
+            it->size = 0; /* no es un tramo del cartucho */
         }
+    }
     return 1;
 }
 
@@ -188,7 +192,7 @@ static struct {
 static int g_started;
 static uint64_t g_wanted; /* cuando lo pidio el juego */
 
-static const uint32_t *level_range(int n) { return (const uint32_t *)g_table[6] + n * 2; }
+static const uint32_t *level_range(int n) { return (const uint32_t *)g_table[9] + n * 2; }
 
 static int is_tex(const Level *l, int i) { return i >= l->count[0] && i < l->count[0] + l->count[1] + l->count[2]; }
 
@@ -457,16 +461,16 @@ void dc_data_poll(void)
 int dc_data_init(void)
 {
     g_arena = memalign(32, ARENA);
-    if (!g_arena || !load_bundle(&g_common, "COMMON.BIN", 1) || !load_bundle(&g_menu, "MENU.BIN", 0))
+    if (!g_arena || !load_bundle(&g_common, "COMMON.BIN") || !load_bundle(&g_menu, "MENU.BIN"))
         return 0;
     thd_create(1, reader, NULL);
     return 1;
 }
 
-/* Con el sonido ya iniciado: las muestras comunes dejan libre la arena. */
+/* Con sonido y render ya iniciados: las tablas 4 y 7 dejan libre la arena. */
 void dc_data_start(void)
 {
-    g_table[4] = NULL;
+    g_table[4] = g_table[7] = NULL;
     g_started = 1;
     level_start(0, 1, 0); /* partida nueva */
 }

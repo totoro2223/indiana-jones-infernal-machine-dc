@@ -24,7 +24,7 @@ try {
     Invoke-Tool "$dc\kos\utils\scramble\scramble.exe" ijim_dc.bin disc\1ST_READ.BIN
     Invoke-Tool "$dc\kos\utils\makeip\makeip.exe" -f -g IJIM -n IJIMDC IP.BIN
     $sort = @()
-    if ((Test-Path $rom) -and (Test-Path data\CART.BIN)) { # los convert_*.py ya se ejecutaron
+    if ((Test-Path $rom) -and (Test-Path data\UI.BIN)) { # los convert_*.py ya se ejecutaron
         Invoke-Tool $py "$src\tools\make_disc.py" $rom data disc
         $sort = '-sort', 'disc.sort'
     }

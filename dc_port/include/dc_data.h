@@ -8,10 +8,12 @@
 int dc_data_init(void); /* lee COMMON.BIN; 0 = sin disco o datos incorrectos */
 /* Bytes [off, off+len) de CART.BIN en RAM, o NULL si ese tramo no esta residente. */
 const uint8_t *dc_cart(uint32_t off, uint32_t len);
-/* Tablas .DIR: 0 TEX, 1 SAMP, 2 VOICE, 3 SAMP.LVL, 4 muestras comunes, 5 SONGS, 6 tramos por nivel (como en COMMON.BIN). */
+/* Tablas (claves de COMMON.BIN y MENU.BIN): 0 TEX.DIR, 1 SAMP.DIR, 2 VOICE.DIR, 3 SAMP.LVL, 4 muestras
+ * comunes, 5 SONGS.DIR, 6 UI.DIR, 7 UI.BIN residente, 8 no es un puntero: posicion en MENU.BIN del resto
+ * de UI.BIN, 9 tramos por nivel. */
 const uint8_t *dc_data_table(int n, uint32_t *size);
 
-/* La tabla 4 solo vive hasta dc_data_start: hay que pasarla antes a la RAM del AICA. */
+/* Las tablas 4 y 7 solo viven hasta dc_data_start: hay que pasarlas antes al AICA y a VRAM. */
 void dc_data_start(void);
 /* Trae el nivel o la cancion que contiene ese punto de CART.BIN, sin bloquear: insistir hasta que
  * dc_cart lo tenga. 0 = no va en el disco tal cual (texeles, muestras y voces). */
