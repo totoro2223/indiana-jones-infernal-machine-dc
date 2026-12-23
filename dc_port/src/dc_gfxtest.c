@@ -380,6 +380,8 @@ static void room_view(DL *d, const float *eye, float yaw, float pitch)
             last = b->tex;
         }
         g(d, 0xBA04001C, b->xlu ? 0xC8104A50 : 0xC8112078);
+        /* con niebla el alfa de la luz es la niebla: el de lo transparente sale de PRIM */
+        g(d, 0xFA000000, 0xFFFFFFFF); g(d, 0xFC127FFF, b->xlu ? 0xFFFFF638 : 0xFFFFF838);
         g(d, 0x01517000 | (b->nv * 2 - 1), (uint32_t)b->nv << 24 | ((uint32_t)b->idx & 0xFFFFFF));
         g(d, 0x01A48000 | (b->nc * 2 - 1), (uint32_t)(b->nc | 0x80) << 24 | ((uint32_t)b->col & 0xFFFFFF));
         for (int k = 0; k < b->np; k++, q++) {
