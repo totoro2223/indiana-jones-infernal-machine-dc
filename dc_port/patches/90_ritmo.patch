@@ -76,8 +76,9 @@
          if (g_vi_retrace_wait_pending != 0) {
 --- a/main/gfx/dl_renderer.c
 +++ b/main/gfx/dl_renderer.c
-@@ -1529,6 +1529,12 @@
+@@ -1529,6 +1529,13 @@
          }
++        { extern void dc_frame_wait(void); dc_frame_wait(); } /* DC: mientras, corren los hilos de fondo */
          frame_record_table_scan(mode);
          coldtbl_ptr.sealed_frame_pending = 1;
 +        { /* DC: sin esperar al barrido */

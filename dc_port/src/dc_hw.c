@@ -136,6 +136,21 @@ void osSpTaskStartGo(Task *t)
     dc_event(EV_SP);
 }
 void osSpTaskYield(void) {}
+
+/* Antes de entregar un cuadro: si el PVR sigue con el anterior, se duerme solo el hilo principal. Esperar en
+ * dc_gfx_submit pararia a todos, y los de fondo (los fondos del titulo) no correrian nunca. */
+extern void osCreateMesgQueue(void *mq, void *buf, int32_t n);
+extern int32_t osRecvMesg(void *mq, void *msg, int32_t flags);
+static uint32_t g_pvr_mq[8], g_pvr_buf[1]; /* OSMesgQueue: 24 bytes */
+static uint64_t g_pvr_limit; /* 0: nadie espera */
+int dc_hw_waiting(void) { return g_pvr_limit != 0; }
+void dc_frame_wait(void)
+{
+    if (!pvr_check_ready() || g_pvr_limit) return;
+    osCreateMesgQueue(g_pvr_mq, g_pvr_buf, 1);
+    g_pvr_limit = ticks() + 4687500; /* 100 ms, como pvr_wait_ready */
+    osRecvMesg(g_pvr_mq, 0, 1);
+}
 int32_t osSpTaskYielded(void *t) { (void)t; return 0; }
 int32_t __osSpDeviceBusy(void) { return 0; }
 int32_t __osSpRawStartDma(int32_t dir, uint32_t dev, uint32_t addr, uint32_t size)
@@ -266,6 +281,10 @@ void dc_hw_vblank(void)
 void dc_hw_poll(void)
 {
     dc_data_poll();
+    if (g_pvr_limit && (!pvr_check_ready() || ticks() > g_pvr_limit)) {
+        g_pvr_limit = 0;
+        osSendMesg(g_pvr_mq, 0, 0);
+    }
     while (g_pi_n && pi_try(&g_pi[0])) {
         PiRead p = g_pi[0];
         memmove(g_pi, g_pi + 1, --g_pi_n * sizeof *g_pi);

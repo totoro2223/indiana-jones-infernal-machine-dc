@@ -116,6 +116,7 @@ static void wait_event(void)
     dc_os_poll();
     if (g_compare_on)
         ms = (int32_t)(g_compare - (uint32_t)os_get_count()) / 46875;
+    if (dc_hw_waiting() && ms > 1) ms = 1;
     if (ms > 0 && os_run_queue->priority < 0)
         sem_wait_timed(&g_vblank_sem, ms < 20 ? ms : 20);
 }

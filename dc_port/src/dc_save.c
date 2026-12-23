@@ -106,7 +106,7 @@ static void write_quick(void)
 {
     uint8_t *raw, *z;
     uint32_t raw_len;
-    uint32_t z_len;
+    uint32_t z_len = 0;
     int rc = Z_MEM_ERROR;
     z_stream s = { 0 };
 
@@ -117,23 +117,38 @@ static void write_quick(void)
     mutex_unlock(&g_mu);
     if (!raw)
         return;
-    /* Memoria justa: ventana de 8 KB, y una que no entre en 100 KB tampoco entra en la VMU. */
-    z_len = raw_len + 64 < 100 * 1024 ? raw_len + 64 : 100 * 1024;
-    z = malloc(z_len);
-    if (z && deflateInit2(&s, 6, Z_DEFLATED, 13, 6, Z_DEFAULT_STRATEGY) == Z_OK) {
-        s.next_in = raw; s.avail_in = raw_len;
-        s.next_out = z; s.avail_out = z_len;
-        rc = deflate(&s, Z_FINISH);
+    /* Memoria justa: ventana de 8 KB, y se comprime sobre la propia instantanea. Lo escrito nunca pasa de lo
+     * ya leido (avail_out); si no comprimiera, falla en vez de pisar lo que falta. */
+    z = realloc(raw, raw_len); /* crecia al doble: se devuelve lo que sobra */
+    if (z) raw = z;
+    z = raw;
+    if (deflateInit2(&s, 6, Z_DEFLATED, 13, 6, Z_DEFAULT_STRATEGY) == Z_OK) {
+        uint8_t head[2048]; /* el principio se lee de una copia: hace el primer hueco */
+        uint8_t *in = raw, *end = raw + raw_len;
+        uint32_t n = raw_len < sizeof head ? raw_len : sizeof head;
+        memcpy(head, raw, n);
+        s.next_in = head; s.next_out = z;
+        do {
+            in += n;
+            s.avail_in = n; s.avail_out = in - s.next_out;
+            if (n && s.next_in != head) s.avail_out -= n; /* lo que se va a leer aun no es hueco */
+            rc = deflate(&s, n ? Z_NO_FLUSH : Z_FINISH);
+            in -= s.avail_in;
+            s.next_in = in;
+            n = end - in < 4096 ? end - in : 4096;
+        } while (rc == Z_OK);
         z_len = s.total_out;
         deflateEnd(&s);
     }
-    free(raw);
     if (rc != Z_STREAM_END) {
-        free(z);
+        printf("[quick] zlib %d con %lu bytes, monton %lu KB\n", rc, (unsigned long)raw_len,
+               (0x8cff0000u - (unsigned long)sbrk(0)) / 1024);
+        free(raw);
         pc_savestate_post_result(1, "Quick save failed: out of memory");
         return;
     }
-    z = realloc(z, z_len);
+    raw = realloc(z, z_len);
+    if (raw) z = raw;
     printf("[quick] %lu bytes, comprimido %lu\n", (unsigned long)raw_len, (unsigned long)z_len);
     /* z solo la libera este hilo o dc_save_forget, que espera a que termine */
     mutex_lock(&g_mu);

@@ -8,4 +8,5 @@ uint32_t dc_vblank_count(void);
 void dc_event(int ev);    /* avisa a la cola registrada con osSetEventMesg */
 void dc_hw_vblank(void);
 void dc_hw_poll(void);
+int dc_hw_waiting(void); /* el juego espera al PVR */
 void dc_os_selftest(void); /* no vuelve */
