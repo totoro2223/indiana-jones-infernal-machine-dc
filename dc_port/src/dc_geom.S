@@ -193,3 +193,39 @@ _dc_light_end:
     add     #4,r4
     rts
     nop
+
+! void dc_copy8(void *dst, const void *src, int n)   n grupos de 8 bytes, todo alineado a 8
+    .balign 32
+    .globl _dc_copy8
+_dc_copy8:
+    mov     r6,r0
+    shlr2   r0                  ! de 32 en 32
+    tst     r0,r0
+    bt/s    2f
+    fschg
+1:  mov     r5,r1
+    add     #32,r1
+    pref    @r1
+    fmov    @r5+,dr0
+    dt      r0
+    fmov    @r5+,dr2
+    fmov    @r5+,dr4
+    fmov    @r5+,dr6
+    add     #32,r4
+    fmov    dr6,@-r4
+    fmov    dr4,@-r4
+    fmov    dr2,@-r4
+    fmov    dr0,@-r4
+    bf/s    1b
+    add     #32,r4
+2:  mov     r6,r0
+    and     #3,r0
+    tst     r0,r0
+    bt      4f
+3:  fmov    @r5+,dr0
+    dt      r0
+    fmov    dr0,@r4
+    bf/s    3b
+    add     #8,r4
+4:  rts
+    fschg

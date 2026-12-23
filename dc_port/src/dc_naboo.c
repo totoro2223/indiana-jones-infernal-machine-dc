@@ -40,7 +40,7 @@ static uint16_t cell16(uint32_t a) { return *(uint16_t *)(dmem + (a ^ 2)); } /* 
 
 static DcVtx vtx[32] __attribute__((aligned(32)));
 /* Color ya calculado de cada vertice; vale mientras no cambien el material, las luces ni el vertice. */
-static struct Shaded { uint32_t tag, argb, oargb; } shaded[32];
+static struct Shaded { uint32_t tag, argb, oargb, pad; } shaded[32] __attribute__((aligned(32)));
 static uint32_t shade_gen; /* de 256 en 256: el byte bajo de la marca es el indice de color */
 #define RESHADE() (shade_gen += 256)
 static uint32_t lit[64 + 8]; /* DMEM 0xD40: colores iluminados, ARGB */
@@ -793,15 +793,16 @@ static PIECE void triangle(const uint32_t *p, int quad)
 /* Triangulos seguidos con el mismo estado. Devuelve la primera orden que no lo es. */
 static PIECE const uint32_t *triangles(const uint32_t *p, const uint32_t *end)
 {
-    /* (ranura - 0x600) / 8 -> vertice; 255 = no cae en uno */
-    static uint8_t vert[160];
-    static const uint8_t order[2][4] = { { 0, 1, 2 }, { 1, 0, 2, 3 } };
+    static uint8_t vert[512]; /* direccion / 8 -> vertice; 255 = no cae en uno */
     static Mode md;
     static int ml;
     static float mk;
+    static uint32_t col_and, col_or; /* atajo: color = luz & col_and | col_or; col_and = 0: no hay */
     float su, sv, ou, ov;
     int l, tex, fog;
-    if (!vert[1]) { memset(vert, 255, sizeof vert); for (int i = 0; i < 32; i++) vert[i * 5] = i; }
+    V *o, *lim;            /* ultimo escrito y tope; o avanza a (o + step) ^ flip: cola o memoria */
+    uint32_t step, flip;
+    if (!vert[0]) { memset(vert, 255, sizeof vert); for (int i = 0; i < 32; i++) vert[0xC0 + i * 5] = i; }
     if ((om_h >> 20 & 3) >= 2) goto skip;
 again:
     tex = p[0] >> 9 & 1;
@@ -813,68 +814,80 @@ again:
         if (!room(ml, 0)) goto skip;
         header(ml, &md, tex && have_tex, tex && have_tex && c1.off, &t0);
         RESHADE(); /* niebla y escala de alfa */
+        col_and = 0;
+        if (c1.plain && !fog_mode && !(geom & 0x10000)) {
+            if (tiny(c1.a1)) { col_and = 0xFFFFFF; col_or = u8c(c1.a0 * pt_scale) << 24; }
+            else if (tiny(c1.a0) && tiny(c1.a1 * pt_scale - 1)) { col_and = 0xFFFFFFFF; col_or = 0; }
+        }
     }
     l = ml;
     fog = fog_mode == 1 || (geom & 0x10000);
     su = uv0[0] * (1 / 32.0f); sv = uv0[2] * (1 / 32.0f); ou = uv0[1]; ov = uv0[3];
+    if (l == L_OP) { o = (V *)pvr_dr_addr; lim = (V *)~0u; step = 0; flip = 32; }
+    else { o = out[l].base + (int)out[l].n - 1; lim = out[l].base + out[l].max - 7; step = 32; flip = 0; }
+#define FLUSH() do { if (flip) pvr_dr_addr = (uint32_t)o; else out[l].n = o + 1 - out[l].base; } while (0)
+/* Un vertice: el color ya calculado, y a la cola (en memoria, pref solo adelanta la linea). */
+#define EMIT(q, k, ci, st, c0) do { \
+        uint32_t ci_ = (ci), tag_ = shade_gen | ci_; \
+        struct Shaded *sh_ = &shaded[k]; \
+        if (__builtin_expect(sh_->tag != tag_, 0)) { \
+            sh_->tag = tag_; \
+            if (col_and) { sh_->argb = (lit[ci_ >> 2] & col_and) | col_or; sh_->oargb = 0; } \
+            else sh_->argb = shade(&c1, lit[ci_ >> 2], fog ? fog_at((q)->nd, (q)->iw) : 0, &sh_->oargb); \
+        } \
+        o = (V *)(((uint32_t)o + step) ^ flip); \
+        o->cmd = (c0); \
+        o->x = (q)->sx; o->y = (q)->sy; o->z = (q)->iw * mk; \
+        if (tex) { \
+            uint32_t st_ = (st); \
+            o->u = (int16_t)(st_ >> 16) * su + ou; \
+            o->v = (int16_t)st_ * sv + ov; \
+        } \
+        o->argb = sh_->argb; o->oargb = sh_->oargb; \
+        sq_flush(o); \
+    } while (0)
     for (;;) {
-        uint32_t w0 = p[0], a = (p[1] >> 16) - 0x600, b = (p[1] & 0xFFFF) - 0x600, c = (p[3] >> 16) - 0x600, d, col = p[2];
-        int quad = w0 >> 24 == 0xB4, i, n = 3 + quad;
-        const DcVtx *v[4];
-        uint32_t all, any, k[4];
-        if (a >= 0x500 || b >= 0x500 || c >= 0x500) goto next;
-        k[0] = vert[a >> 3]; k[1] = vert[b >> 3]; k[2] = vert[c >> 3]; k[3] = 0;
-        if (quad) {
-            d = (p[3] & 0xFFFF) - 0x600;
-            if (d >= 0x500) goto next;
-            k[3] = vert[d >> 3];
-        }
-        if ((k[0] | k[1] | k[2] | k[3]) > 31) goto next;
-        v[0] = &vtx[k[0]]; v[1] = &vtx[k[1]]; v[2] = &vtx[k[2]];
-        all = v[0]->out & v[1]->out & v[2]->out; any = v[0]->out | v[1]->out | v[2]->out;
-        if (quad) { v[3] = &vtx[k[3]]; all &= v[3]->out; any |= v[3]->out; }
+        uint32_t w0 = p[0], w1 = p[1], w3 = p[3], col = p[2], all, any;
+        uint32_t k0 = vert[w1 >> 19 & 511], k1 = vert[w1 >> 3 & 511], k2 = vert[w3 >> 19 & 511], k3 = 0;
+        int quad = !(w0 >> 24 & 1); /* B4 cuadrado, BF triangulo */
+        const DcVtx *v0 = &vtx[k0], *v1 = &vtx[k1], *v2 = &vtx[k2], *v3 = v2;
+        if (quad) { k3 = vert[w3 >> 3 & 511]; v3 = &vtx[k3]; }
+        if ((k0 | k1 | k2 | k3) > 31) goto next;
+        all = v0->out & v1->out & v2->out & v3->out;
+        any = v0->out | v1->out | v2->out | v3->out;
         if (all) goto next;
         if ((any & 16) || two || (w0 & 0x800)) { /* recorte, dos capas o reflejos */
+            FLUSH();
             triangle(p, quad);
             p += tex ? 8 : 4;
             if (p < end && (p[0] >> 24 == 0xB4 || p[0] >> 24 == 0xBF)) goto again;
             return p;
         }
         if (geom & 0x2000) {
-            float x = v[0]->sx, y = v[0]->sy, x2 = v[2]->sx - x, y2 = v[2]->sy - y;
-            if ((v[1]->sx - x) * y2 - (v[1]->sy - y) * x2 >= 0
-                && (!quad || x2 * (v[3]->sy - y) - y2 * (v[3]->sx - x) >= 0)) goto next;
+            float x = v0->sx, y = v0->sy, x2 = v2->sx - x, y2 = v2->sy - y;
+            if ((v1->sx - x) * y2 - (v1->sy - y) * x2 >= 0
+                && (!quad || x2 * (v3->sy - y) - y2 * (v3->sx - x) >= 0)) goto next;
         }
-        if (!room(l, n)) goto next;
-        for (i = 0; i < n; i++) {
-            int j = order[quad][i];
-            uint32_t ci = j == 3 ? col >> 24 : col >> (16 - 8 * j) & 255, tag = shade_gen | ci;
-            const DcVtx *q = v[j];
-            struct Shaded *sh = &shaded[k[j]];
-            V *o;
-            if (sh->tag != tag) {
-                sh->tag = tag;
-                sh->argb = shade(&c1, lit[ci >> 2], fog ? fog_at(q->nd, q->iw) : 0, &sh->oargb);
-            }
-            o = vnext(l);
-            o->cmd = i == n - 1 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-            o->x = q->sx; o->y = q->sy; o->z = q->iw * mk;
-            if (tex) {
-                uint32_t st = p[4 + j];
-                o->u = (int16_t)(st >> 16) * su + ou;
-                o->v = (int16_t)st * sv + ov;
-            }
-            o->argb = sh->argb;
-            o->oargb = sh->oargb;
-            vdone(l, o);
+        if (o > lim) { dc_gfx_stats.dropped++; goto next; }
+        if (quad) {
+            EMIT(v1, k1, col >> 8 & 255, p[5], PVR_CMD_VERTEX);
+            EMIT(v0, k0, col >> 16 & 255, p[4], PVR_CMD_VERTEX);
+            EMIT(v2, k2, col & 255, p[6], PVR_CMD_VERTEX);
+            EMIT(v3, k3, col >> 24, p[7], PVR_CMD_VERTEX_EOL);
+        } else {
+            EMIT(v0, k0, col >> 16 & 255, p[4], PVR_CMD_VERTEX);
+            EMIT(v1, k1, col >> 8 & 255, p[5], PVR_CMD_VERTEX);
+            EMIT(v2, k2, col & 255, p[6], PVR_CMD_VERTEX_EOL);
         }
-        dc_gfx_stats.verts += n;
-        dc_gfx_stats.tris += n - 2;
+        dc_gfx_stats.verts += 3 + quad;
+        dc_gfx_stats.tris += 1 + quad;
     next:
         p += tex ? 8 : 4;
-        if (p >= end || (p[0] >> 24 != 0xB4 && p[0] >> 24 != 0xBF)) return p;
-        if ((int)(p[0] >> 9 & 1) != tex) goto again;
+        if (p >= end || (p[0] >> 24 != 0xB4 && p[0] >> 24 != 0xBF)) { FLUSH(); return p; }
+        if ((int)(p[0] >> 9 & 1) != tex) { FLUSH(); goto again; }
     }
+#undef EMIT
+#undef FLUSH
 skip:
     return p + (p[0] & 0x200 ? 8 : 4);
 }
@@ -1135,13 +1148,19 @@ static PIECE void lighting(uint32_t w0, uint32_t w1)
     n = ((n * 4 + 4) & ~7) >> 2;
     if (n > 64) n = 64;
     if (!n) return;
-    for (i = 0; i < n; i++) { acc[i][0] = acc[i][1] = acc[i][2] = 0; acc[i][3] = fa; }
+    { /* las ambientales juntas, como valor de partida */
+        uint32_t ar = 0, ag = 0, ab = 0;
+        float r, g, b;
+        for (L = light_n; L > 0 && lp < dmem + 0xFF8; L--, lp += 0x18)
+            if (lp[3] == 0) { ar += lp[0]; ag += lp[1]; ab += lp[2]; }
+        r = ar * fr * (1 / 65536.0f); g = ag * fg * (1 / 65536.0f); b = ab * fb * (1 / 65536.0f);
+        for (i = 0; i < n; i++) { acc[i][0] = r; acc[i][1] = g; acc[i][2] = b; acc[i][3] = fa; }
+        lp = dmem + 0xB10;
+    }
     for (L = light_n; L > 0 && lp < dmem + 0xFF8; L--, lp += 0x18) {
         float r = lp[0], g = lp[1], b = lp[2];
-        if (lp[3] == 0) {
-            r *= fr * (1 / 65536.0f); g *= fg * (1 / 65536.0f); b *= fb * (1 / 65536.0f);
-            for (i = 0; i < n; i++) { acc[i][0] += r; acc[i][1] += g; acc[i][2] += b; }
-        } else if (lp[3] == 1 && !ov1) {
+        if (lp[3] == 0) continue;
+        if (lp[3] == 1 && !ov1) {
             const float k = 1 / 274877906944.0f; /* 2^-38 */
             DcLight l = { 0 };
             l.r = r * fr * k; l.g = g * fg * k; l.b = b * fb * k;
@@ -1181,7 +1200,8 @@ static void dma(uint32_t dst, uint32_t len, uint32_t src)
 {
     if ((src & 0xFFFFFF) < 0x10000) return;
     if (dst + len > 0x1000) len = 0x1000 - dst;
-    memcpy(dmem + dst, RAM(src), len);
+    if (((dst | src | len) & 7) == 0) dc_copy8(dmem + dst, RAM(src), len >> 3);
+    else memcpy(dmem + dst, RAM(src), len);
 }
 
 /* Lee de la cadena de trozos de 0x100 bytes que puso la orden 02 (celdas FD4, FD8, FDC). */

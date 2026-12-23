@@ -9,6 +9,27 @@
 
 enum { EV_SP = 4, EV_SI = 5, EV_AI = 6, EV_DP = 9 };
 
+/* Matriz a punto fijo 16.16 en el formato del RSP. El redondeo al par sale de sumar 1,5 * 2^23. */
+static inline uint32_t fix(float f)
+{
+    union { float f; uint32_t u; } m;
+    if (__builtin_fabsf(f) >= 4194304.0f) return (uint32_t)(int32_t)f; /* de ahi en adelante casi siempre es entero */
+    m.f = f + 12582912.0f;
+    return m.u - 0x4B400000u;
+}
+
+void rsp_matrix_pack(uint32_t *w, const float *s)
+{
+    float k = 65536.0f;
+    for (int j = 0; j < 4; j++, s++, w += 2) {
+        uint32_t a, b, c, d;
+        if (j == 3) k = 16777216.0f;
+        a = fix(s[0] * k); b = fix(s[4] * k); c = fix(s[8] * k); d = fix(s[12] * k);
+        w[0] = (a & 0xFFFF0000u) | b >> 16; w[1] = (c & 0xFFFF0000u) | d >> 16;
+        w[8] = a << 16 | (b & 0xFFFF); w[9] = c << 16 | (d & 0xFFFF);
+    }
+}
+
 /* El juego lo compara con 4 MB para saber si hay Expansion Pak. */
 uint32_t get_dslot_dev_base_offset(void) { return 0x400000; }
 

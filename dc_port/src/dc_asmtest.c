@@ -18,6 +18,8 @@ PAIR(float, vec3_normalize, (float *));
 PAIR(float, math_scalar_util_2, (float *, const float *));
 PAIR(void, rle_zero_fill_writer, (const int8_t *, uint8_t *, const uint8_t *));
 
+PAIR(void, rsp_matrix_pack, (void *, const float *));
+
 #define N 32
 static uint32_t seed = 1;
 static uint32_t rnd(void) { seed = seed * 1664525u + 1013904223u; return seed >> 8; }
@@ -191,10 +193,28 @@ static int test_light(void)
     printf("[asm] %s: %u ns, en C %u ns\n", label, (unsigned)((t1 - t0) / 2000), \
            (unsigned)((timer_ns_gettime64() - t1) / 2000)); } while (0)
 
+static int test_copy(void)
+{
+    static uint32_t src[40] __attribute__((aligned(32))), dst[44] __attribute__((aligned(32))), want[16], got[16];
+    for (int n = 1; n < 20; n++) {
+        for (int i = 0; i < 40; i++) src[i] = rnd() * 2654435761u; /* tambien NaN y desnormales */
+        memset(dst, 0x5A, sizeof dst);
+        dc_copy8(dst + 2, src + 2 * (n & 1), n);
+        if (memcmp(dst + 2, src + 2 * (n & 1), n * 8) || dst[1] != 0x5A5A5A5A || dst[2 + n * 2] != 0x5A5A5A5A) return 0;
+    }
+    for (int t = 0; t < 500; t++) {
+        float m[16];
+        for (int i = 0; i < 16; i++) m[i] = t & 1 ? (int)(rnd() & 0xFFFF) / 131072.0f - 0.25f : frnd(i % 4 == 3 ? 100 : 30000);
+        rsp_matrix_pack(got, m); ref_rsp_matrix_pack(want, m);
+        if (memcmp(got, want, sizeof got)) return 0;
+    }
+    return 1;
+}
+
 int dc_asm_selftest(void)
 {
     static const struct { const char *name; int (*fn)(void); } tests[] = {
-        {"matematicas", test_math}, {"visibilidad", test_rle}, {"vertices", test_xform}, {"luces", test_light}};
+        {"matematicas", test_math}, {"visibilidad", test_rle}, {"vertices", test_xform}, {"luces", test_light}, {"copias", test_copy}};
     float a[12], b[12];
     int ok = 1;
     for (unsigned i = 0; i < sizeof(tests) / sizeof(*tests); i++)

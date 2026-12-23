@@ -28,4 +28,5 @@ void dc_vtx_xform(DcVtx *out, const int16_t (*in)[4], int n);
 void dc_light_dir(float (*acc)[4], const int8_t (*nrm)[4], int n, const DcLight *l);
 void dc_light_point(float (*acc)[4], const uint8_t *idx, int n, const DcLight *l);
 void dc_light_end(uint32_t *argb, const float (*acc)[4], const uint8_t (*rgba)[4], int n);
+void dc_copy8(void *dst, const void *src, int n); /* n grupos de 8 bytes; dst y src alineados a 8 */
 #endif

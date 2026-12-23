@@ -22,10 +22,12 @@ static void *report(void *arg)
 {
     (void)arg;
     for (;;) {
+        extern uint32_t dc_gfx_frames;
+        static uint32_t f0;
         uint32_t i, k = 0;
         thd_sleep(10000);
         timer_stop(TMU1);
-        printf("\n[perfil] %lu muestras", (unsigned long)g_total);
+        printf("\n[perfil] %lu muestras, %lu cuadros", (unsigned long)g_total, (unsigned long)(dc_gfx_frames - f0));
         for (i = 0; i < g_top; i++)
             if (g_n[i] > 1) {
                 if (k++ % 24 == 0) printf("\n[p]");
@@ -34,6 +36,7 @@ static void *report(void *arg)
         printf("\n[perfil] fin\n");
         memset(g_n, 0, g_top * 2);
         g_total = 0;
+        f0 = dc_gfx_frames;
         timer_enable_ints(TMU1); /* timer_stop las quita */
         timer_start(TMU1);
     }

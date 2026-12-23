@@ -44,6 +44,8 @@ add_library(base OBJECT
   ${PC}/src/hle/pc_hle_asm_rewrites.c ${PC}/src/hle/pc_hle_closure_stubs.c
   ${PC}/src/hle/pc_hle_cog_vm.c ${PC}/src/hle/pc_cache_range.c ${PC}/src/hle/pc_libm_alias.c)
 target_include_directories(base PRIVATE include ${PC}/include ${PORTS}/include)
+# el dibujo: sin NaN ni ceros con signo que cuidar
+set_source_files_properties(src/dc_naboo.c PROPERTIES COMPILE_OPTIONS "-O3;-ffinite-math-only;-fno-signed-zeros;-fno-trapping-math;-fassociative-math;-freciprocal-math")
 target_compile_options(base PRIVATE $<$<COMPILE_LANGUAGE:C>:-O2 -fno-strict-aliasing -fwrapv -fno-math-errno>)
 
 option(DC_GFX_TEST "Arranca la prueba del render (src/dc_gfxtest.c)" OFF)
@@ -56,7 +58,7 @@ set_source_files_properties(${PC}/src/matched_compat/main/io/heap.c PROPERTIES C
   "get_dslot_dev_base_offset=ref_get_dslot_dev_base_offset;assert_fail_format_copy_and_halt=ref_assert_fail_format_copy_and_halt")
 # Lo que ya esta en ASM (dc_math.S): la version en C queda como ref_* para dc_asmtest.c.
 set_source_files_properties(${PC}/src/hle/pc_hle_asm_rewrites.c PROPERTIES COMPILE_DEFINITIONS
-  "math_scalar_util_3=ref_math_scalar_util_3;math_scalar_util_4=ref_math_scalar_util_4;math_scalar_util_5=ref_math_scalar_util_5;rle_zero_fill_writer=ref_rle_zero_fill_writer")
+  "rsp_matrix_pack=ref_rsp_matrix_pack;math_scalar_util_3=ref_math_scalar_util_3;math_scalar_util_4=ref_math_scalar_util_4;math_scalar_util_5=ref_math_scalar_util_5;rle_zero_fill_writer=ref_rle_zero_fill_writer")
 set_source_files_properties(${GAME}/main/math/math_lib.c PROPERTIES COMPILE_DEFINITIONS
   "vec3_normalize=ref_vec3_normalize;math_scalar_util_2=ref_math_scalar_util_2")
 
