@@ -1,0 +1,54 @@
+/* Render sobre el PVR: dc_naboo.c interpreta las listas del juego (microcodigo Naboo +
+ * RDP) y dc_tex.c guarda las texturas en VRAM. Semantica: pc_port/patches/rt64_render.patch. */
+#ifndef DC_GFX_H
+#define DC_GFX_H
+#include <stdint.h>
+
+void dc_gfx_init(void); /* despues de dc_data_init */
+
+/* Dibuja y presenta un fotograma. dl = OSTask.data_ptr de una tarea grafica (type 1): la
+ * direccion de la cabecera del primer trozo. Llamar en osSpTaskStartGo, cuando el juego ya
+ * ha puesto las direcciones de framebuffer; al volver, la tarea ha terminado (SP y DP). */
+void dc_gfx_submit(uint32_t dl);
+
+/* Copia la ultima imagen presentada a dst en RGBA5551 (little-endian). */
+void dc_gfx_snapshot(uint16_t *dst, int w, int h);
+
+typedef struct {
+    uint32_t cmds, verts, tris, clipped, dropped; /* dropped: no caben en los buffers TR/PT */
+    uint32_t tex_missing, tex_uploads, unhandled;
+    uint32_t us_walk;                             /* CPU: recorrer la lista y emitir */
+    uint32_t us_wait;                             /* espera al PVR */
+} DcGfxStats;
+extern DcGfxStats dc_gfx_stats; /* del ultimo fotograma */
+extern uint32_t dc_gfx_unhandled[8]; /* primeros comandos sin tratar (w0) desde el arranque */
+
+/* --- entre dc_naboo.c y dc_tex.c -------------------------------------------------- */
+/* paged_tex_record_load (patches/10_dc_gfx.patch) escribe esto en vez de los texeles. */
+#define DC_TEX_TAG 0x58544A49u
+static inline int dc_tex_tag_id(const uint32_t *p)
+{
+    return p[0] == DC_TEX_TAG && (p[1] >> 16) == (~p[1] & 0xFFFF) ? (int)(p[1] & 0xFFFF) : -1;
+}
+
+typedef struct {
+    uint32_t mode3;    /* palabra de control del PVR con la direccion */
+    uint8_t us, vs;    /* tamano para la cabecera (0 = 8 ... 7 = 1024) */
+    uint8_t alpha;     /* 0 opaca, 1 recorte, 2 alfa de la textura */
+    float su, sv;      /* texeles de N64 -> 0..1 */
+} DcTex;
+
+/* Un azulejo del RDP con sus texeles en RAM. */
+typedef struct {
+    const uint8_t *texels, *pal;
+    uint16_t w, h, row; /* row: bytes por fila */
+    uint8_t fmt, siz;
+    uint8_t swap;       /* filas impares con las mitades cambiadas (LOADBLOCK con dxt 0) */
+    uint8_t ia16;       /* paleta IA16 */
+} DcTile;
+
+int dc_tex_level(int id, DcTex *out); /* 0 = no esta en VRAM */
+/* alpha: azulejo del que sale el alfa (T1), o NULL. */
+int dc_tex_runtime(const DcTile *t, const DcTile *alpha, DcTex *out);
+void dc_tex_frame(void);
+#endif

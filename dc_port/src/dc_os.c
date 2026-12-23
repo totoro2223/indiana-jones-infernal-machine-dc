@@ -232,9 +232,3 @@ int32_t fmt_snprintf(char *s, const char *fmt, ...)
     va_end(ap);
     return r;
 }
-
-/* vi_fb_mode.c: copia el framebuffer a RAM; llega con el render a textura (fase 5). */
-void pc_gfx_readback_fb_to_rdram(uint32_t dst, uint32_t src, uint32_t w, uint32_t h)
-{
-    (void)dst; (void)src; (void)w; (void)h;
-}
