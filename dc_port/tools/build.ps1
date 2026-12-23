@@ -12,6 +12,10 @@ function Invoke-Tool($exe) { & $exe @args; if ($LASTEXITCODE) { throw "$exe fall
 
 Invoke-Tool cmake -S $src -B "$src\build" -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$src\cmake\dreamcast.cmake" -DCMAKE_BUILD_TYPE= "-DPython3_EXECUTABLE=$py"
 Invoke-Tool cmake --build "$src\build" -j $Jobs
+$rom = "$src\..\..\rom\ijim_usa.z64"
+if (Test-Path $rom) {
+    Invoke-Tool $py "$src\tools\gen_gamedata.py" --check "$src\..\pc_port" "$dc\sh-elf\bin\sh-elf-nm.exe" "$src\build\ijim_dc.elf" $rom
+}
 Push-Location "$src\build"
 try {
     Invoke-Tool "$dc\sh-elf\bin\sh-elf-size.exe" ijim_dc.elf

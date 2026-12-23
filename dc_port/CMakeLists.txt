@@ -34,23 +34,28 @@ set_source_files_properties(${PC}/src/hle/pc_worldsnap.c PROPERTIES COMPILE_OPTI
 # diverge con -O2, ver pc_port/CMakeLists.txt
 set_source_files_properties(${GAME}/musyx/runtime/snd_midictrl.c PROPERTIES COMPILE_OPTIONS -O0)
 
-# --- Datos del juego y alias de nombres -------------------------------------------
-set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_gamedata.py)
-add_custom_command(OUTPUT gamedata.S aliases.ld
-  COMMAND ${Python3_EXECUTABLE} ${GEN} ${PC}/src/data_symbols.S ${PC}/src/fn_aliases.ld gamedata.S aliases.ld
-  DEPENDS ${GEN} ${PC}/src/data_symbols.S ${PC}/src/fn_aliases.ld VERBATIM)
-
 # --- Capa de Dreamcast y rutinas ASM del original ya escritas en C en el pc_port ----
-add_executable(ijim_dc.elf
+add_library(base OBJECT
   src/main.c src/dc_os.c src/dc_save.c src/dc_selftest.c src/dc_switch.S
   ${PC}/src/hle/pc_hle_asm_rewrites.c ${PC}/src/hle/pc_hle_closure_stubs.c
-  ${PC}/src/hle/pc_hle_cog_vm.c ${PC}/src/hle/pc_cache_range.c ${PC}/src/hle/pc_libm_alias.c
-  ${CMAKE_CURRENT_BINARY_DIR}/gamedata.S $<TARGET_OBJECTS:game>)
-target_include_directories(ijim_dc.elf PRIVATE include ${PC}/include ${PORTS}/include)
-target_compile_options(ijim_dc.elf PRIVATE $<$<COMPILE_LANGUAGE:C>:-O2 -fno-strict-aliasing -fwrapv -fno-math-errno>)
+  ${PC}/src/hle/pc_hle_cog_vm.c ${PC}/src/hle/pc_cache_range.c ${PC}/src/hle/pc_libm_alias.c)
+target_include_directories(base PRIVATE include ${PC}/include ${PORTS}/include)
+target_compile_options(base PRIVATE $<$<COMPILE_LANGUAGE:C>:-O2 -fno-strict-aliasing -fwrapv -fno-math-errno>)
+
+# --- Datos del juego y alias de nombres -------------------------------------------
+# Los punteros a funcion de los datos necesitan saber que funciones existen: van despues de compilar.
+set(IJIM_ROM ${REPO}/../rom/ijim_usa.z64 CACHE FILEPATH "ROM USA .z64 del usuario; vacio = datos a cero")
+set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_gamedata.py)
+file(GENERATE OUTPUT objects.txt CONTENT "$<JOIN:$<TARGET_OBJECTS:game>,\n>\n$<JOIN:$<TARGET_OBJECTS:base>,\n>\n")
+add_custom_command(OUTPUT gamedata.S aliases.ld
+  COMMAND ${Python3_EXECUTABLE} ${GEN} ${PC} objects.txt ${CMAKE_NM} gamedata.S aliases.ld ${IJIM_ROM}
+  DEPENDS ${GEN} ${PC}/src/data_symbols.S ${PC}/src/fn_aliases.ld ${IJIM_ROM}
+    $<TARGET_OBJECTS:game> $<TARGET_OBJECTS:base> VERBATIM)
+
+add_executable(ijim_dc.elf ${CMAKE_CURRENT_BINARY_DIR}/gamedata.S $<TARGET_OBJECTS:game> $<TARGET_OBJECTS:base>)
 # Sin --gc-sections: a muchas funciones solo se llega por tablas de datos de la ROM.
 target_link_options(ijim_dc.elf PRIVATE -Wl,--no-gc-sections -Wl,-Map=ijim_dc.map ${CMAKE_CURRENT_BINARY_DIR}/aliases.ld)
-set_target_properties(ijim_dc.elf PROPERTIES LINK_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/aliases.ld)
+set_target_properties(ijim_dc.elf PROPERTIES LINKER_LANGUAGE C LINK_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/aliases.ld)
 # La zlib de KOS convive con la del juego: se le antepone dcz_ a todos sus simbolos.
 execute_process(COMMAND ${CMAKE_NM} -g --defined-only ${PORTS}/lib/libz.a
   OUTPUT_VARIABLE syms ERROR_QUIET COMMAND_ERROR_IS_FATAL ANY)
