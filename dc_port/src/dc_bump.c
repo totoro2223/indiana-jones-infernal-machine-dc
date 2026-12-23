@@ -12,6 +12,13 @@
 #define NEAR_W 0.45f  /* en unidades del mundo: hasta aqui entero... */
 #define FAR_W 0.95f   /* ...y desde aqui nada */
 #define MIN_SIN 0.342898f
+/* El brillo (especular), como el de TRX: suma luz donde la cara mira a medio camino entre la luz y
+ * el ojo. Llega menos lejos que el relieve. */
+#define SHINES 768
+#define GLOW 0.8f       /* fuerza */
+#define FLAT 0.2f       /* del brillo, lo que toma un texel plano; las pendientes, hasta entero */
+#define SHINE_NEAR 0.30f
+#define SHINE_FAR 0.75f
 
 typedef struct { uint32_t cmd; float x, y, z, u, v; uint32_t argb, oargb; } V;
 
@@ -21,10 +28,12 @@ static struct { float p[3], k, r2; } light[4]; /* en el espacio de la camara, un
 static int nlight;
 static float sun[3], kx, ky, tx, ty, near_w, far_w, fade;
 static V cells[CELLS] __attribute__((aligned(32)));
-static int ncells;
-static uint32_t last;
+static V shine[SHINES] __attribute__((aligned(32)));
+static int ncells, nshine;
+static uint32_t last, slast;
+static float shine_far, shine_fade;
 
-void dc_bump_begin(void) { ncells = 0; last = 0; dc_bump_live = 0; }
+void dc_bump_begin(void) { ncells = nshine = 0; last = slast = 0; dc_bump_live = 0; }
 
 void dc_bump_tag(uint32_t w1, const float vp[8], float rx, float ry)
 {
@@ -40,6 +49,7 @@ void dc_bump_tag(uint32_t w1, const float vp[8], float rx, float ry)
     k = 1 / g;
     g *= 256; /* unidades del mundo -> de w */
     near_w = NEAR_W * g; far_w = FAR_W * g; fade = 1 / (far_w - near_w);
+    shine_far = SHINE_FAR * g; shine_fade = 1 / ((SHINE_FAR - SHINE_NEAR) * g);
     kx = 1 / (vp[0] * rx * dc_view.p0); ky = 1 / (vp[1] * ry * dc_view.p5);
     tx = vp[4] * rx; ty = vp[5] * ry;
     for (i = 0; i < 3; i++) sun[i] = (m[i * 3] * day[0] + m[i * 3 + 1] * day[1] + m[i * 3 + 2] * day[2]) * k;
@@ -69,7 +79,55 @@ static uint32_t turn(float y, float x) /* angulo en 1/256 de vuelta */
     return (uint32_t)(int)a & 255;
 }
 
-void dc_bump_poly(const float (*p)[3], const float (*uv)[2], int n, float zk, const DcTex *t)
+static V *header(V *h, uint32_t blend, const DcTex *t) /* a mano: solo cambian la textura y el tamano */
+{
+    uint32_t *w = (uint32_t *)h;
+    w[0] = 0x80840000u | PVR_LIST_TR_POLY << 24 | 8 | 4 | 2;
+    w[1] = (uint32_t)PVR_DEPTHCMP_GEQUAL << 29 | 1 << 26 | 1 << 25;
+    w[2] = blend | PVR_FOG_DISABLE << 22 | 1 << 20
+         | t->wrap | PVR_FILTER_BILINEAR << 13 | 4 << 8 | PVR_TXRENV_REPLACE << 6 | t->us << 3 | t->vs;
+    w[3] = t->bump; w[4] = w[5] = w[6] = w[7] = 0;
+    return h + 1;
+}
+
+/* l y nr unitarios, en el espacio de la camara (el ojo es el origen) */
+static void shine_poly(const float (*p)[3], const float (*uv)[2], const uint32_t *lit, int n, float zk,
+                       const DcTex *t, const float *l, const float *nr, float steady, uint32_t q)
+{
+    float spot[6], slope[6], any = 0;
+    int i;
+    if (nshine > SHINES - 8) return;
+    for (i = 0; i < n; i++) {
+        float d = (shine_far - p[i][2]) * shine_fade, v[3], h[3], c, hz, hh;
+        uint32_t a = lit[i] >> 16 & 255, b = lit[i] >> 8 & 255;
+        spot[i] = slope[i] = 0;
+        if (d <= 0) continue;
+        if (d > 1) d = 1;
+        v[0] = (p[i][0] - tx * p[i][2]) * kx; v[1] = (p[i][1] - ty * p[i][2]) * ky; v[2] = p[i][2];
+        c = frsqrt(dot(v, v) + 1e-9f);
+        h[0] = l[0] - v[0] * c; h[1] = l[1] - v[1] * c; h[2] = l[2] - v[2] * c;
+        hz = dot(h, nr); hh = dot(h, h);
+        if (hz <= 0 || hh < 1e-4f) continue;
+        hz *= frsqrt(hh); hz *= hz; hz *= hz; hz *= hz; /* a la octava: mas fino parpadea al moverse */
+        a = a > b ? a : b; b = lit[i] & 255; a = a > b ? a : b;
+        spot[i] = hz * d * d * (3 - 2 * d) * a * (GLOW / 255);
+        c *= -3 * dot(v, nr); /* de canto los texels parpadean */
+        slope[i] = c <= 0 ? 0 : spot[i] * steady * d * (c > 1 ? 1 : c);
+        if (spot[i] > any) any = spot[i];
+    }
+    if (any < 0.02f) return;
+    if (t->bump != slast) { slast = t->bump; header(&shine[nshine++], (uint32_t)PVR_BLEND_SRCALPHA << 29 | PVR_BLEND_ONE << 26, t); }
+    for (i = 0; i < n; i++) {
+        V *o = &shine[nshine++];
+        float iw = 1 / p[i][2];
+        o->cmd = i == n - 1 ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
+        o->x = p[i][0] * iw; o->y = p[i][1] * iw; o->z = iw * zk * 1.003f; o->u = uv[i][0]; o->v = uv[i][1];
+        o->argb = 0xFFFFFFFF;
+        o->oargb = unit(spot[i] * FLAT) << 16 | unit(slope[i]) << 8 | q;
+    }
+}
+
+void dc_bump_poly(const float (*p)[3], const float (*uv)[2], const uint32_t *lit, int n, float zk, const DcTex *t)
 {
     float e[3][3], e1[3], e2[3], tg[3], bt[3], nr[3], c[3], l[3], du1, dv1, du2, dv2, det, k, lx, ly, lz, off, st, s = 0;
     uint32_t q;
@@ -104,17 +162,14 @@ void dc_bump_poly(const float (*p)[3], const float (*uv)[2], int n, float zk, co
     st = (off - 0.30f) * (1 / 0.45f); /* con la luz de frente su lado no significa nada: temblaria */
     st = st < 0 ? 0 : st > 1 ? 1 : st;
     st = st * st * (3 - 2 * st);
+    for (i = 0; i < n; i++) if (p[i][2] < shine_far) {
+        float a = frsqrt(k), b = s * frsqrt(dot(nr, nr)), lu[3] = { l[0] * a, l[1] * a, l[2] * a }, nu[3] = { nr[0] * b, nr[1] * b, nr[2] * b };
+        shine_poly(p, uv, lit, n, zk, t, lu, nu, st, q);
+        break;
+    }
     if (lz < MIN_SIN) lz = MIN_SIN;
     off = sqrtf(1 - lz * lz) * st;
-    if (t->bump != last) { /* la cabecera, a mano: solo cambian la textura y el tamano */
-        uint32_t *w = (uint32_t *)&cells[ncells++];
-        last = t->bump;
-        w[0] = 0x80840000u | PVR_LIST_TR_POLY << 24 | 8 | 4 | 2;
-        w[1] = (uint32_t)PVR_DEPTHCMP_GEQUAL << 29 | 1 << 26 | 1 << 25;
-        w[2] = (uint32_t)PVR_BLEND_ZERO << 29 | PVR_BLEND_SRCALPHA << 26 | PVR_FOG_DISABLE << 22 | 1 << 20
-             | t->wrap | PVR_FILTER_BILINEAR << 13 | 4 << 8 | PVR_TXRENV_REPLACE << 6 | t->us << 3 | t->vs;
-        w[3] = t->bump; w[4] = w[5] = w[6] = w[7] = 0;
-    }
+    if (t->bump != last) { last = t->bump; header(&cells[ncells++], (uint32_t)PVR_BLEND_ZERO << 29 | PVR_BLEND_SRCALPHA << 26, t); }
     for (i = 0; i < n; i++) {
         V *o = &cells[ncells++];
         float iw = 1 / p[i][2], d = (far_w - p[i][2]) * fade, k2;
@@ -127,4 +182,4 @@ void dc_bump_poly(const float (*p)[3], const float (*uv)[2], int n, float zk, co
     }
 }
 
-int dc_bump_end(void **out) { *out = cells; return ncells; }
+int dc_bump_end(void **out, void **sh, int *nsh) { *out = cells; *sh = shine; *nsh = nshine; return ncells; }

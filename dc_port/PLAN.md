@@ -291,6 +291,9 @@ lógica a 30 e interpolar el dibujo, como TRX. Se elige midiendo en la fase 7. E
 ### 5.5 Estado al 23/12/2026 y pendientes
 
 Hecho: sombras con las reglas de TRX, relieve, menú de imagen (L+R+Arriba) guardado en la VMU y ritmo de cuadros.
+Especular de TRX junto al relieve (`shine_poly` en `dc_bump.c`; 0,13 ms con el relieve). Los mapas de relieve van sin costuras de giro (`unseam` en `convert_tex.py`).
+Saltos (`91_saltar.patch`): START o A en aviso legal, logos, periódico y mapa; START en las escenas del nivel (la lógica corre deprisa, en negro).
+Visto en el nivel 0 y desde el arranque; faltan por ver el mapa entre niveles y las escenas de los demás niveles.
 Vista más pesada del nivel 0 en Flycast: 23,6 ms de trabajo por cuadro (antes 26,5). Meta: 19,6 para 30 fps en consola.
 Interpolar entre pasos de lógica: aplazado. La lógica pura es 2-3 ms; el dibujo, la mayor parte.
 Cancelado por el usuario: recorrido de los 17 niveles y prueba estricta de MMU.

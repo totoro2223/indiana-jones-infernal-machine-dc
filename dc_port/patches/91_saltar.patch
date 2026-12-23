@@ -1,0 +1,125 @@
+--- a/overlay/ui/attract_logo_presentation.c
++++ b/overlay/ui/attract_logo_presentation.c
+@@ -178,7 +178,7 @@
+   s32 glowStateActive;
+   s32 preloadTaskHandle;
+   s32 inGlowWindow;
+-  canSkipFlag = logo_exit_flag_read(0);
++  canSkipFlag = 1; /* DC: siempre se puede saltar */
+   frontend_canvas_init(5, ((s32 *)&canvasCtx.draw_list_head));
+   lightDirVec.x = 0.0f;
+   lightDirVec.y = 0.0f;
+@@ -280,7 +280,7 @@
+       audio_seq_play( (void *)ctx_queue_slot_ptr, 1, 0x46);
+       musicStarted = 1;
+     }
+-    if (((input_pressed_buttons(0) & 0x9000) && (canSkipFlag != 0)) && (time_accum_f > (-0.7f)))
++    if (((input_pressed_buttons(0) & 0x9000) && (canSkipFlag != 0)) && (time_accum_f > (-3.5f)))
+     {
+       skipRequested = 1;
+     }
+@@ -321,7 +321,7 @@
+     attract_backdrop_flares_update(((s32 *)&canvasCtx.draw_list_head), g_attract_backdrop_flare_grid, w5_factor5_asset_global_a);
+     if ((time_accum_f > 24.0f) || (skipRequested != 0))
+     {
+-      g_attract_logo_fade_master = (s32) (((f32) g_attract_logo_fade_master) - (frame_dt * 150.0f));
++      g_attract_logo_fade_master = (s32) (((f32) g_attract_logo_fade_master) - (frame_dt * (skipRequested ? 500.0f : 150.0f)));
+     }
+     if (g_attract_logo_fade_master < 0)
+     {
+--- a/overlay/run_attract_hud_loop.c
++++ b/overlay/run_attract_hud_loop.c
+@@ -66,7 +66,7 @@
+   f32 zoom_ratio;
+   f32 shift_x;
+   s32 i;
+-  has_pad = eeprom_level_is_unlocked(0U);
++  has_pad = 1; /* DC: siempre se puede saltar */
+   frontend_canvas_init(4, &desc);
+   fade_ctx = fade_record_create(8U);
+   items[0] = texture_loader_main("surrender", 0x40, 0x40, 0U);
+--- a/overlay/title_sequence_run.c
++++ b/overlay/title_sequence_run.c
+@@ -87,7 +87,7 @@
+     u32 lum;
+ 
+     pal.rgb = g_title_text_rgb_color;
+-    pad_ok = eeprom_level_is_unlocked(sceneIdxWord);
++    pad_ok = 1; /* DC: siempre se puede saltar */
+     frontend_canvas_init(0, &canvas);
+     walk_hmt_member_records(g_title_chapter_hmt_path, 1, 0x110000, 0);
+     font = font_loader(g_title_font_name_inv, 0xC, 0);
+--- a/overlay/present_mempak_boot_screen.c
++++ b/overlay/present_mempak_boot_screen.c
+@@ -135,7 +135,7 @@
+             break;
+         case MEMPAK_BOOT_HOLD:
+             holdTimer += frame_dt;
+-            if (holdTimer > hold_limit) {
++            if (holdTimer > hold_limit || (input_pressed_buttons(0) & 0x9000)) { /* DC: se puede saltar */
+                 holdTimer = 4.5f;
+                 fadeState = 2;
+             }
+--- a/overlay/sys/mode5_boot_resource_load.c
++++ b/overlay/sys/mode5_boot_resource_load.c
+@@ -217,7 +217,26 @@
+ void mode5_render_pump(s32 bootCtxWord, s32 moverCtxWord) {
+     lighting_pool_cursor_reset(((WorldCtx *)world_ptr)->glow_sub);
+     dc0_retry_wait();
+-    sithMain_TickFrame();
++    { /* DC: START salta la escena: la logica corre deprisa, en negro y sin voces, hasta que acaba */
++        extern s32 dc_cut_skip;
++        extern u8 sithCamera_bLetterboxActive;
++        extern s8 sithCog_cutsceneSkipCountdown;
++        extern u32 dc_vblank_count(void);
++        extern void dc_cut_hush(void);
++        u32 t0 = dc_vblank_count();
++        s32 n = 0;
++        if (sithCamera_bLetterboxActive != 0 && dc_cut_skip == 0 && (input_pressed_buttons(0) & 0x1000)) {
++            dc_cut_skip = 1;
++            dc_cut_hush();
++        }
++        while (1) {
++            if (sithCamera_bLetterboxActive == 0 || sithCamera_bCutsceneCamActive != 0) dc_cut_skip = 0;
++            if (n > 0 && (dc_cut_skip == 0 || n >= 8 || rectsup_gate_f > 0.0f || sithCog_cutsceneSkipCountdown != -1 || dc_vblank_count() - t0 > 2)) break;
++            if (dc_cut_skip != 0) frame_dt = 1.0f / 15;
++            sithMain_TickFrame();
++            n++;
++        }
++    }
+     ring_cursor_zeroer();
+     sithRender_RenderScene(bootCtxWord);
+     scene_mutex_lock();
+--- a/overlay/sith/gameplay/sith_sound_channel_voice.c
++++ b/overlay/sith/gameplay/sith_sound_channel_voice.c
+@@ -304,6 +304,12 @@
+     if (sithSound_bMixerMuted != 0) {
+         return -1;
+     }
++    { /* DC: saltando una escena no suenan voces ni golpes sueltos; lo que se repite, si */
++        extern s32 dc_cut_skip;
++        if (dc_cut_skip != 0 && (soundIdWord & 0xC00) != 0x400 && !((soundIdWord & 0xC00) == 0 && (flagsByte & 1))) {
++            return -1;
++        }
++    }
+ 
+     for (i = 0; i < 64; i++) {
+         if (sithSound_aChannelSlots[i].chan_id == -1) {
+@@ -799,6 +805,17 @@
+     sithSound_bMixerMuted = 1;
+ }
+ 
++/* DC: calla las voces y los golpes de la escena que se salta */
++void dc_cut_hush(void) {
++    s32 i;
++    for (i = 0; i < 64; i++) {
++        AudioChanSlot *e = &sithSound_aChannelSlots[i];
++        if (e->chan_id != -1 && e->kind != 1 && !(e->flags & 1)) {
++            sithSoundMixer_FadeVolume(e->chan_id, 0.0f, 0.02f);
++        }
++    }
++}
++
+ /* --- member 9: sithSoundMixer_IsVoicePlaying --- */
+ 
+ s32 sithSoundMixer_IsVoicePlaying(void) {

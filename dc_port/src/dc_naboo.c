@@ -711,12 +711,14 @@ static PIECE void draw_poly(const CV *cv, int n)
     }
     if (dc_bump_live && l == L_OP && !dc_shadow_kind && have_tex && t0.bump) {
         float p[6][3], uv[6][2];
+        uint32_t li[6];
         for (int i = 0; i < n; i++) {
             const CV *q = &cv[strip[n][i]];
             p[i][0] = q->x; p[i][1] = q->y; p[i][2] = q->w;
+            li[i] = u8c(q->c[0]) << 16 | u8c(q->c[1]) << 8 | u8c(q->c[2]);
             uv[i][0] = q->s * uv0[0] + uv0[1]; uv[i][1] = q->t * uv0[2] + uv0[3];
         }
-        dc_bump_poly((const float (*)[3])p, (const float (*)[2])uv, n, zk, &t0);
+        dc_bump_poly((const float (*)[3])p, (const float (*)[2])uv, li, n, zk, &t0);
     }
     dc_gfx_stats.tris += n - 2;
     if (two) {
@@ -918,13 +920,15 @@ again:
             const DcVtx *q[4] = { v0, v1, v2, v3 };
             const uint8_t *od = quad ? (const uint8_t *)"\1\0\2\3" : (const uint8_t *)"\0\1\2";
             float pp[4][3], uv[4][2];
+            uint32_t li[4];
             for (int i = 0; i < 3 + quad; i++) {
                 const DcVtx *a = q[od[i]];
                 uint32_t st = p[4 + od[i]];
+                li[i] = lit[(col >> (16 - 8 * od[i] & 31) & 255) >> 2]; /* 16, 8, 0, 24 */
                 pp[i][0] = a->x; pp[i][1] = a->y; pp[i][2] = a->w;
                 uv[i][0] = (int16_t)(st >> 16) * su + ou; uv[i][1] = (int16_t)st * sv + ov;
             }
-            dc_bump_poly((const float (*)[3])pp, (const float (*)[2])uv, 3 + quad, mk, &t0);
+            dc_bump_poly((const float (*)[3])pp, (const float (*)[2])uv, li, 3 + quad, mk, &t0);
         }
     next:
         p += tex ? 8 : 4;
@@ -1657,11 +1661,12 @@ void dc_gfx_init(void)
 
 volatile uint32_t dc_gfx_frames;
 uint32_t dc_gfx_us;
+int dc_cut_skip; /* mode5_render_pump: se esta saltando una escena */
 void dc_gfx_submit(uint32_t dl)
 {
     uint64_t a, b;
-    int i, nsh, nbp;
-    void *sh, *bp;
+    int i, nsh, nbp, ngl;
+    void *sh, *bp, *gl;
 
     memset(&dc_gfx_stats, 0, sizeof dc_gfx_stats);
     dc_tex_frame();
@@ -1689,16 +1694,17 @@ void dc_gfx_submit(uint32_t dl)
     pvr_scene_begin();
     pvr_list_begin(PVR_LIST_OP_POLY);
 
-    walk(dl);
+    if (!dc_cut_skip) walk(dl); /* saltando una escena, en negro */
 
     pvr_list_finish();
     out[L_TR].n += dc_ui_cells(out[L_TR].base + out[L_TR].n, TR_MAX - out[L_TR].n);
     nsh = dc_shadow_end(&sh);
-    nbp = dc_bump_end(&bp);
+    nbp = dc_bump_end(&bp, &gl, &ngl);
     for (i = L_PT; i <= L_TR; i++)
         if (out[i].n || (i == L_TR && nsh + nbp)) {
             pvr_list_begin(list_id[i]);
             if (i == L_TR && nbp) pvr_prim(bp, nbp * sizeof(V));
+            if (i == L_TR && ngl) pvr_prim(gl, ngl * sizeof(V));
             if (i == L_TR && nsh) pvr_prim(sh, nsh * sizeof(V));
             if (out[i].n) pvr_prim(out[i].base, out[i].n * sizeof(V));
             pvr_list_finish();

@@ -497,6 +497,19 @@ def check(src, entries, data):
 FLAT_RANGE = 14    # niveles de brillo entre los percentiles 5 y 95; con menos se queda lisa
 
 
+def unseam(n):
+    """El PVR filtra el giro como un numero: entre un texel con 250 y otro con 5 pasa por 128, la direccion
+    contraria, y sale una raya. Los dos se aplanan. Devuelve las normales unitarias."""
+    n = n / np.linalg.norm(n, axis=-1, keepdims=True)
+    turn = np.arctan2(n[..., 1], n[..., 0]) % (2 * np.pi)
+    cut = np.zeros(turn.shape, bool)
+    for axis in (0, 1):
+        jump = np.abs(turn - np.roll(turn, -1, axis)) > np.pi
+        cut |= jump | np.roll(jump, 1, axis)
+    n[cut, :2] *= 0.2
+    return n / np.linalg.norm(n, axis=-1, keepdims=True)
+
+
 def bump_normals(levels, w0, w1):
     """Las normales de una textura (h, w, 3) segun su brillo, o None si no merece relieve. Metodo de
     trx2-dc/src/platform/dreamcast/render/bump_page.h, con sus constantes: las lineas oscuras y estrechas se
@@ -537,8 +550,7 @@ def bump_normals(levels, w0, w1):
     size = np.hypot(x, y) * k
     size1 = size * np.clip(0.8 / max(np.percentile(size, 90), 0.02), 0.7, 5)
     k = k * 3 * np.tanh(1.8 * size1 / 3) / np.maximum(size, 1e-6)
-    n = np.stack([x * k, y * k, np.ones((h, w))], -1)
-    return n / np.linalg.norm(n, axis=-1, keepdims=True)
+    return unseam(np.stack([x * k, y * k, np.ones((h, w))], -1))
 
 
 def normal_mips(n):
@@ -549,8 +561,7 @@ def normal_mips(n):
         s = n.shape[0] // 2
         if n.shape[0] != n.shape[1] or not s:
             return out
-        n = n.reshape(s, 2, s, 2, 3).mean((1, 3))
-        n = n / np.linalg.norm(n, axis=-1, keepdims=True)
+        n = unseam(n.reshape(s, 2, s, 2, 3).mean((1, 3)))
 
 
 def room_textures(src):
