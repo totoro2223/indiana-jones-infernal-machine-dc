@@ -40,7 +40,7 @@ set_source_files_properties(${GAME}/musyx/runtime/snd_midictrl.c PROPERTIES COMP
 
 # --- Capa de Dreamcast y rutinas ASM del original ya escritas en C en el pc_port ----
 add_library(base OBJECT
-  src/main.c src/dc_os.c src/dc_hw.c src/dc_data.c src/dc_snd.c src/dc_save.c src/dc_selftest.c src/dc_asmtest.c src/dc_switch.S src/dc_math.S src/dc_geom.S src/dc_naboo.c src/dc_tex.c
+  src/main.c src/dc_os.c src/dc_hw.c src/dc_data.c src/dc_snd.c src/dc_save.c src/dc_ui.c src/dc_selftest.c src/dc_asmtest.c src/dc_switch.S src/dc_math.S src/dc_geom.S src/dc_naboo.c src/dc_tex.c
   ${PC}/src/hle/pc_hle_asm_rewrites.c ${PC}/src/hle/pc_hle_closure_stubs.c
   ${PC}/src/hle/pc_hle_cog_vm.c ${PC}/src/hle/pc_cache_range.c ${PC}/src/hle/pc_libm_alias.c)
 target_include_directories(base PRIVATE include ${PC}/include ${PORTS}/include)

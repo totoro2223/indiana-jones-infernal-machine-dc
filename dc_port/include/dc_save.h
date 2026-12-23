@@ -11,5 +11,5 @@ int dc_save_busy(void);   /* 1 mientras quede algo por escribir en la tarjeta */
 void dc_save_forget(void); /* suelta las copias en RAM: lo proximo se lee de la VMU */
 int dc_save_selftest(void);
 
-int dc_quicksave_store(const uint8_t *data, uint32_t len); /* 0 = aceptado */
+int dc_quicksave_store(const uint8_t *data, uint32_t len); /* se queda con data (malloc) y la libera */
 FILE *dc_quicksave_open(void);

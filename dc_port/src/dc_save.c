@@ -12,13 +12,15 @@
 #include <string.h>
 
 /* La zlib de KOS, con prefijo: el juego trae la suya, vieja y con otra memoria (CMakeLists.txt). */
-#define compress2 dcz_compress2
-#define compressBound dcz_compressBound
+#define deflateInit2_ dcz_deflateInit2_
+#define deflate dcz_deflate
+#define deflateEnd dcz_deflateEnd
 #define inflateInit_ dcz_inflateInit_
 #define inflate dcz_inflate
 #define inflateEnd dcz_inflateEnd
 #include <zlib/zlib.h>
 
+#include "dc_ui.h"
 #include "pc_worldsnap.h"
 
 #define EEP_SIZE 512
@@ -103,8 +105,9 @@ static void write_quick(void)
 {
     uint8_t *raw, *z;
     uint32_t raw_len;
-    uLongf z_len;
+    uint32_t z_len;
     int rc = Z_MEM_ERROR;
+    z_stream s = { 0 };
 
     mutex_lock(&g_mu);
     raw = g_raw;
@@ -113,12 +116,18 @@ static void write_quick(void)
     mutex_unlock(&g_mu);
     if (!raw)
         return;
-    z_len = compressBound(raw_len);
+    /* Memoria justa: ventana de 8 KB, y una que no entre en 100 KB tampoco entra en la VMU. */
+    z_len = raw_len + 64 < 100 * 1024 ? raw_len + 64 : 100 * 1024;
     z = malloc(z_len);
-    if (z)
-        rc = compress2(z, &z_len, raw, raw_len, 6);
+    if (z && deflateInit2(&s, 6, Z_DEFLATED, 13, 6, Z_DEFAULT_STRATEGY) == Z_OK) {
+        s.next_in = raw; s.avail_in = raw_len;
+        s.next_out = z; s.avail_out = z_len;
+        rc = deflate(&s, Z_FINISH);
+        z_len = s.total_out;
+        deflateEnd(&s);
+    }
     free(raw);
-    if (rc != Z_OK) {
+    if (rc != Z_STREAM_END) {
         free(z);
         pc_savestate_post_result(1, "Quick save failed: out of memory");
         return;
@@ -231,13 +240,10 @@ int32_t osEepromLongWrite(void *mq, uint8_t block, const uint8_t *src, int len)
 
 int dc_quicksave_store(const uint8_t *data, uint32_t len)
 {
-    uint8_t *copy = malloc(len), *old;
-    if (!copy)
-        return -1;
-    memcpy(copy, data, len);
+    uint8_t *old;
     mutex_lock(&g_mu);
     old = g_raw;
-    g_raw = copy;
+    g_raw = (uint8_t *)data;
     g_raw_len = len;
     mutex_unlock(&g_mu);
     free(old);
@@ -308,10 +314,12 @@ void dc_save_poll(void)
         pc_savestate_post_result(1, err);
 }
 
-/* Avisos de pc_worldsnap.c. Falta el cartel en pantalla: necesita el texto del juego. */
+/* Avisos de pc_worldsnap.c */
 void pc_savestate_post_result(int is_error, const char *msg)
 {
     printf("[quick] %s%s\n", is_error ? "error: " : "", msg);
+    dc_ui_notice(!is_error ? (strncmp(msg, "Saved", 5) ? "QUICK LOAD OK" : "QUICK SAVE OK")
+                 : pc_worldsnap_in_gameplay() ? "QUICK SAVE/LOAD FAILED" : "ONLY WHILE PLAYING");
     if (is_error)
         vmu_printf("%.40s", msg);
 }
@@ -335,6 +343,7 @@ int dc_save_selftest(void)
     uint8_t *a = malloc(N), *b = malloc(N), eep[248], back[248];
     FILE *f = NULL;
     int i, pass, ok = 0;
+    uint8_t *dup;
 
     g_eep_name = "INDY_TEST_E";
     g_quick_name = "INDY_TEST_Q";
@@ -347,7 +356,9 @@ int dc_save_selftest(void)
     CHECK(osEepromLongWrite(0, 1, eep, 248) == 0);
     CHECK(osEepromLongWrite(0, 32, eep, 248) == 0);
     CHECK(osEepromLongWrite(0, 60, eep, 248) == -1); /* se sale del chip */
-    CHECK(dc_quicksave_store(a, N) == 0);
+    CHECK((dup = malloc(N)));
+    memcpy(dup, a, N);
+    CHECK(dc_quicksave_store(dup, N) == 0);
     for (pass = 0; pass < 2; pass++) { /* 0: desde la RAM; 1: desde la tarjeta */
         CHECK((f = dc_quicksave_open()));
         memset(b, 0, N);

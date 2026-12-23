@@ -6,6 +6,7 @@
 #include "dc_data.h"
 #include "dc_gfx.h"
 #include "dc_os.h"
+#include "pc_worldsnap.h"
 
 enum { EV_SP = 4, EV_SI = 5, EV_AI = 6, EV_DP = 9 };
 
@@ -143,6 +144,8 @@ int32_t osAiSetNextBuffer(void *buf, uint32_t len)
     return 0;
 }
 
+extern int32_t scene_mode_progress_latch; /* 0 jugando, 1 y 2 menu de pausa */
+
 /* --- Mandos ------------------------------------------------------------------------------ */
 typedef struct { uint16_t type; uint8_t status, err; } PadStatus;
 typedef struct { uint16_t button; int8_t x, y; uint8_t err, pad; } PadData;
@@ -170,6 +173,9 @@ static uint16_t pad_buttons(const cont_state_t *s)
         b |= 0x2000; /* Z */
     if (s->rtrig > 64)
         b |= 0x0010;
+    /* L+R+Start y L+R+Abajo son del guardado rapido (dc_save.c) */
+    if (s->ltrig > 128 && s->rtrig > 128)
+        b &= ~(0x1000 | 0x0004);
     return b;
 }
 
@@ -203,11 +209,35 @@ void osContGetReadData(PadData *d)
         d[i].button = pad_buttons(s);
         d[i].x = s->joyx * 80 / 128; /* el palo de la N64 llega a unos 80 */
         d[i].y = -s->joyy * 80 / 128;
+        if (!pc_worldsnap_in_gameplay() || scene_mode_progress_latch) { /* en los menus la cruceta tambien es el palo */
+            if (s->buttons & CONT_DPAD_LEFT) d[i].x = -80;
+            if (s->buttons & CONT_DPAD_RIGHT) d[i].x = 80;
+            if (s->buttons & CONT_DPAD_DOWN) d[i].y = -80;
+            if (s->buttons & CONT_DPAD_UP) d[i].y = 80;
+        }
     }
 }
-int32_t osMotorInit(void *mq, void *pfs, int32_t ch) { (void)mq; (void)pfs; (void)ch; return -1; } /* Purupuru: fase 5 */
-int32_t osMotorStart(void *pfs) { (void)pfs; return -1; }
-int32_t osMotorStop(void *pfs) { (void)pfs; return -1; }
+
+/* Vibracion: el juego enciende y apaga el motor por tramos, como con el Rumble Pak. */
+static void *g_motor_pfs[4];
+static int motor(void *pfs, int on)
+{
+    static const purupuru_effect_t kOn = { .cont = true, .motor = 1, .fpow = 6, .freq = 26, .inc = 0 },
+                                   kOff = { .motor = 1 };
+    int i;
+    for (i = 0; i < 4 && g_motor_pfs[i] != pfs; i++) ;
+    maple_device_t *d = i < 4 ? maple_enum_type(i, MAPLE_FUNC_PURUPURU) : NULL;
+    return d && purupuru_rumble(d, on ? &kOn : &kOff) == MAPLE_EOK ? 0 : -1;
+}
+int32_t osMotorInit(void *mq, void *pfs, int32_t ch)
+{
+    (void)mq;
+    if (ch < 0 || ch > 3 || !maple_enum_type(ch, MAPLE_FUNC_PURUPURU)) return -1;
+    g_motor_pfs[ch] = pfs;
+    return 0;
+}
+int32_t osMotorStart(void *pfs) { return motor(pfs, 1); }
+int32_t osMotorStop(void *pfs) { return motor(pfs, 0); }
 
 /* --- Lo que en la N64 llegaria por interrupcion --------------------------------------------- */
 void dc_hw_vblank(void)

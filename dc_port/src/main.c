@@ -7,6 +7,7 @@
 #include "dc_gfx.h"
 #include "dc_os.h"
 #include "dc_save.h"
+#include "dc_ui.h"
 #include "dc_snd.h"
 
 KOS_INIT_FLAGS(INIT_DEFAULT & ~INIT_FS_ROMDISK);
@@ -46,6 +47,7 @@ int main(void)
     dc_gfx_test();
     return 0;
 #endif
+    dc_ui_init();
     dc_os_init();
 #ifdef DC_SND_TEST
     extern void dc_sndtest(void);

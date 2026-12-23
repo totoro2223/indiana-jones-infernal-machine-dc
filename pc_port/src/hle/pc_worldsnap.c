@@ -357,8 +357,13 @@ static int wb_reserve(ws_buf_t *b, size_t extra)
 {
     if (b->err) return 0;
     if (b->len + extra <= b->cap) return 1;
+#ifdef __DREAMCAST__ /* quedan unos 400 KB: crece justo, no al doble */
+    size_t ncap = b->cap ? b->cap + 24576 : 155648;
+    while (ncap < b->len + extra) ncap += 24576;
+#else
     size_t ncap = b->cap ? b->cap * 2 : 65536;
     while (ncap < b->len + extra) ncap *= 2;
+#endif
     uint8_t *nd = (uint8_t *)realloc(b->data, ncap);
     if (!nd) { b->err = 1; return 0; }
     b->data = nd;
@@ -1647,6 +1652,9 @@ static int worldsnap_capture_to_file(const char *path, char *err_buf, size_t err
         if (err_buf) snprintf(err_buf, err_sz, "write failed: %s", path);
         return -1;
     }
+#ifdef __DREAMCAST__
+    b.data = NULL; /* ahora es del hilo que la comprime */
+#endif
 
     fprintf(stderr,
             "[pc_worldsnap] SAVED %s (%.1f KiB, L%02u %s, t=%.1fs, HP=%u/%u, things=%u)\n",

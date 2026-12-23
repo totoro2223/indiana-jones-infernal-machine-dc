@@ -17,6 +17,7 @@
 
 #include "dc_geom.h"
 #include "dc_gfx.h"
+#include "dc_ui.h"
 
 DcGfxStats dc_gfx_stats;
 uint32_t dc_gfx_unhandled[8];
@@ -321,7 +322,8 @@ static struct Mat {
     uint32_t cc0, cc1, prim, env, set;   /* set: 1 FC, 2 PRIM, 4 ENV */
     uint32_t primlod;
     uint32_t key, gen;                   /* con que se resolvio la textura; 0 = sin resolver */
-    int two;
+    int two, id0, id1;                   /* etiquetas: el juego recarga iconos en el mismo sitio */
+    const uint32_t *p0, *p1;
     DcTex t0, t1;
     float uv0[4], uv1[4];
 } mats[256], *mat_cur; /* mat_cur: de el son las texturas, y tiles/tload pueden estar sin poner */
@@ -456,10 +458,11 @@ static void tiles_live(void)
     if (tiles_stale) { tiles_stale = 0; ntload = 0; mat_run(mat_cur->a, NULL); }
 }
 
-static int level_tile(int n)
+static int level_tile(int n, const uint32_t **at) /* etiqueta, o -1 */
 {
     const uint8_t *p = tmem_ptr(tiles[n & 7].tmem, NULL);
-    return p && !((uint32_t)p & 3) && dc_tex_tag_id((const uint32_t *)p) >= 0;
+    *at = (const uint32_t *)p;
+    return p && !((uint32_t)p & 3) ? dc_tex_tag_id(*at) : -1;
 }
 
 static void compile(int textured, int tile)
@@ -475,7 +478,8 @@ static void compile(int textured, int tile)
     if (dirty & DIRTY_TEX) {
         uint32_t key = 0x80000000u | tile | textured << 3 | need_t1a << 4 | want_two << 5 | (om_h & 0xF000);
         struct Mat *m = textured ? mat_cur : NULL;
-        if (m && m->key == key && m->gen == dc_tex_gen) {
+        if (m && m->key == key && m->gen == dc_tex_gen && dc_tex_tag_id(m->p0) == m->id0
+            && (!m->two || dc_tex_tag_id(m->p1) == m->id1)) {
             have_tex = 1;
             two = m->two;
             t0 = m->t0;
@@ -497,7 +501,9 @@ static void compile(int textured, int tile)
                     || !tile_tex(tile + 1, -1, &t1, uv1)) two = 0;
             }
             /* solo las de nivel tienen sitio fijo en VRAM */
-            if (m && have_tex && level_tile(tile) && (!two || level_tile(tile + 1))) {
+            if (m) m->key = 0;
+            if (m && have_tex && (m->id0 = level_tile(tile, &m->p0)) >= 0
+                && (!two || (m->id1 = level_tile(tile + 1, &m->p1)) >= 0)) {
                 m->key = key; m->gen = dc_tex_gen; m->two = two;
                 m->t0 = t0; memcpy(m->uv0, uv0, sizeof uv0);
                 if (two) { m->t1 = t1; memcpy(m->uv1, uv1, sizeof uv1); }
@@ -1624,6 +1630,7 @@ void dc_gfx_submit(uint32_t dl)
     pvr_list_begin(PVR_LIST_OP_POLY);
     walk(dl);
     pvr_list_finish();
+    out[L_TR].n += dc_ui_cells(out[L_TR].base + out[L_TR].n, TR_MAX - out[L_TR].n);
     for (i = L_PT; i <= L_TR; i++)
         if (out[i].n) {
             pvr_list_begin(list_id[i]);
