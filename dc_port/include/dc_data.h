@@ -10,14 +10,15 @@ int dc_data_init(void); /* lee COMMON.BIN; 0 = sin disco o datos incorrectos */
 const uint8_t *dc_cart(uint32_t off, uint32_t len);
 /* Tablas (claves de COMMON.BIN y MENU.BIN): 0 TEX.DIR, 1 SAMP.DIR, 2 VOICE.DIR, 3 SAMP.LVL, 4 muestras
  * comunes, 5 SONGS.DIR, 6 UI.DIR, 7 UI.BIN residente, 8 no es un puntero: posicion en MENU.BIN del resto
- * de UI.BIN, 9 tramos por nivel. */
+ * de UI.BIN, 9 tramos por nivel, 10 muestras de los menus. */
 const uint8_t *dc_data_table(int n, uint32_t *size);
 
 /* Las tablas 4 y 7 solo viven hasta dc_data_start: hay que pasarlas antes al AICA y a VRAM. */
 void dc_data_start(void);
-/* Trae el nivel o la cancion que contiene ese punto de CART.BIN, sin bloquear: insistir hasta que
+/* Trae el nivel que contiene ese punto de CART.BIN, sin bloquear: insistir hasta que
  * dc_cart lo tenga. 0 = no va en el disco tal cual (texeles, muestras y voces). */
 int dc_data_want(uint32_t off);
+void dc_data_refeed(void);       /* el sonido solto las muestras del nivel: entregarlas otra vez */
 void dc_data_poll(void);         /* desde el hilo del juego: entrega texturas y muestras */
 
 /* Lectura en segundo plano. Sectores enteros por dentro; off y len pueden ser cualquiera.

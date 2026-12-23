@@ -6,13 +6,13 @@ COMMON.BIN  lo que queda siempre en RAM: se lee entero al arrancar
 MENU.BIN    fondos y modelos de menu; se lee por tramos, segun la cabecera
 Lnn.PAK     un nivel completo. Primero lo que no comparte con el nivel anterior: al avanzar en
             orden basta leer el principio, de un tiron; al cargar una partida se lee todo
-SONGS.BIN   por cancion, su secuencia y sus muestras seguidas
+SONGS.BIN   por cancion, su secuencia (ya descomprimida) y sus muestras seguidas
 VOICE.BIN   voces, en streaming
 
 COMMON y MENU: 'IJCM', cantidad y por tramo 3 x u32: posicion en CART.BIN (o 0x80000000 | n: 0 = TEX.DIR,
 1 = SAMP.DIR, 2 = VOICE.DIR, 3 = SAMP.LVL, 4 = muestras comunes, 5 = SONGS.DIR, 6 = UI.DIR,
 7 = principio de UI.BIN, el residente, 8 = resto de UI.BIN, en MENU, 9 = por nivel, posicion en CART.BIN y
-bytes), posicion, bytes. 7 y 4 cierran COMMON: el juego los pasa a VRAM y a la RAM del AICA y no los guarda.
+bytes, 10 = muestras de los menus, en MENU), posicion, bytes. 7 y 4 cierran COMMON: el juego los pasa a VRAM y a la RAM del AICA y no los guarda.
 PAK: 'IJPK', nivel, posicion en CART.BIN, bytes, posicion en el archivo, bytes a leer si se viene del nivel
 anterior, 4 cantidades (muestras nuevas, texturas nuevas, texturas y muestras compartidas), 2 u32 en cero, y
 los u16 con los ids en ese orden. Los datos van en el mismo orden; los tamanos salen de los .DIR.
@@ -21,6 +21,7 @@ bytes en total. Todo en little-endian y alineado a 32; cada paquete empieza en s
 import os
 import struct
 import sys
+import zlib
 
 import convert_ui
 import n64fs
@@ -43,14 +44,15 @@ class Source:
         self.dirs = [get(n) for n in ('TEX.DIR', 'SAMP.DIR', 'VOICE.DIR', 'SAMP.LVL')]
         self.ui, self.uidir = get('UI.BIN'), get('UI.DIR')
         self.ui_resident = struct.unpack_from('<I', self.uidir, 12)[0]
-        self.files = {}
+        self.files, self.sizes = {}, {}
         for line in get('CART.TXT').decode().splitlines()[1:]:
-            name, off, _, stored = line.split()
+            name, off, size, stored = line.split()
             self.files[name] = int(off, 16), int(stored)
+            self.sizes[name] = int(size)
         lvl = self.dirs[3]
         groups = [struct.unpack_from('<HH', lvl, i * 4) for i in range(158)]
         ids = [list(struct.unpack_from(f'<{n}H', lvl, 158 * 4 + first * 2)) for first, n in groups]
-        self.snd_common, self.snd_level, self.snd_song = ids[0], ids[1:1 + LEVELS], ids[2 + LEVELS:]
+        self.snd_common, self.snd_level, self.snd_menu, self.snd_song = ids[0], ids[1:1 + LEVELS], ids[1 + LEVELS], ids[2 + LEVELS:]
         assert len(self.snd_song) == SONGS
         self.tex_level = []
         for n in range(LEVELS):
@@ -60,6 +62,10 @@ class Source:
     def file(self, name):
         off, size = self.files[name]
         return self.cart[off:off + size]
+
+    def song(self, name):
+        data = self.file(name)
+        return data if len(data) == self.sizes[name] else zlib.decompress(data)
 
     def texture(self, i):
         off, size = struct.unpack_from('<II', self.dirs[0], 16 + i * 32)
@@ -84,9 +90,17 @@ class Source:
                 n.startswith('level/') and n.count('/') == 1 and n != 'level/text' or
                 n in ('sound/pool', 'sound/proj', 'sound/sdir')]
 
+    def photos(self):
+        """Los JPEG: nadie los lee, f5jpeg.c saca sus texturas de UI.BIN (patches/10_dc_gfx.patch)."""
+        n, _, _, images = struct.unpack_from('<4I', self.uidir, 4)
+        keys = {k for m in struct.iter_unpack('<2I6HI', self.uidir[32 + n * 32:][:images * 24]) for k in m[:2]}
+        names = {n for n in self.files if n.startswith('backdrop/') and b'\xff\xd8\xff' in self.file(n)[:32]}
+        assert all(self.files[n][0] in keys for n in names)
+        return names
+
     def menu_names(self):
-        common = self.common_names()
-        return [n for n in self.files if n.startswith(('backdrop/', 'vrml/')) and n not in common]
+        skip = self.photos().union(self.common_names())
+        return [n for n in self.files if n.startswith(('backdrop/', 'vrml/')) and n not in skip]
 
     def ui_vram(self, n):
         """Texturas de interfaz que pueden estar a la vez en un nivel: todo lo residente menos los otros cielos
@@ -135,7 +149,7 @@ def make_songs(src):
     out, index = [], b''
     pos = 0
     for n in range(SONGS):
-        seq = src.file(names[n]) if n in names else b''
+        seq = src.song(names[n]) if n in names else b''
         data = pad(seq, 32) + b''.join(src.sample(i) for i in src.snd_song[n] if i not in src.snd_common)
         index += struct.pack('<4I', src.files[names[n]][0] if n in names else 0, pos, len(seq), len(data))
         out.append(pad(data, SECTOR))
@@ -156,7 +170,8 @@ def build(src, out):
     toc = [(0, src.cart[:min(o for o, _ in src.files.values())])]
     common = save('COMMON.BIN', make_bundle(toc + cart(src.common_names()) +
                                             [(0x80000000 | i, extra[i]) for i in (0, 1, 2, 3, 5, 6, 9, 7, 4)]))
-    save('MENU.BIN', make_bundle(cart(src.menu_names()) + [(0x80000008, src.ui[src.ui_resident:])]))
+    save('MENU.BIN', make_bundle(cart(src.menu_names()) + [(0x8000000a, b''.join(src.sample(i) for i in src.snd_menu)),
+                                                             (0x80000008, src.ui[src.ui_resident:])]))
     save('SONGS.BIN', songs)
     save('VOICE.BIN', open(src.voice, 'rb').read())
     # Orden fisico: arranque, menus, niveles en orden de juego, y en medio lo que se lee durante la partida.
@@ -200,6 +215,7 @@ def check(src, out):
     assert [seen[0x80000000 | i] for i in range(4)] == src.dirs
     assert seen[0] == src.cart[:len(seen[0])]
     assert (seen[0x80000006], seen[0x80000007] + seen[0x80000008]) == (src.uidir, src.ui)
+    assert seen[0x8000000a] == b''.join(src.sample(i) for i in src.snd_menu)
     songs, index = get('SONGS.BIN'), seen[0x80000005]
     covered = set(src.common_names() + src.menu_names())
     where = {src.files[k][0]: k for k in src.files if k.startswith('sound/s_')}
@@ -208,7 +224,9 @@ def check(src, out):
         assert off % SECTOR == 0
         if seq:
             covered.add(where[cart])
-            assert songs[off:off + seq] == src.file(where[cart])
+            name = where[cart]
+            assert seq == src.sizes[name] and songs[off:off + seq] == src.song(name)
+            assert struct.unpack_from('<5I', songs, off) == struct.unpack_from('>5I', src.rom.read(name)), name
         pos = off + (seq + 31 & ~31)
         for i in src.snd_song[n]:
             if i not in src.snd_common:
@@ -241,7 +259,7 @@ def check(src, out):
         assert set(groups[0]) | set(groups[3]) | set(src.snd_common) >= set(src.snd_level[n])
         if n:  # lo que se salta al venir del nivel anterior tiene que estar alli
             assert set(groups[2]) <= set(src.tex_level[n - 1]) and set(groups[3]) <= set(src.snd_level[n - 1])
-    rest = set(src.files) - covered - {'level/text', 'sound/samp', 'mort'}
+    rest = set(src.files) - covered - src.photos() - {'level/text', 'sound/samp', 'mort'}
     assert not rest, f'archivos sin sitio en el disco: {sorted(rest)}'
     print(f'disco: {len(covered)} archivos de la ROM, {LEVELS} niveles y {SONGS} canciones releidos sin diferencias')
 

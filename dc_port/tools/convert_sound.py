@@ -2,16 +2,17 @@
 
     python convert_sound.py <ijim_usa.z64> <carpeta> [--check]
 
-SAMP.BIN / SAMP.DIR    muestras; el indice es el id de sdir
+SAMP.BIN / SAMP.DIR    muestras; el indice es el id de sdir. Detras van las variantes: copias que empiezan a mitad, para las
+                       macros que arrancan asi una muestra (el AICA no puede entrar a mitad de un ADPCM)
 VOICE.BIN / VOICE.DIR  voces de `mort`; el indice es el id que recibe sndStreamAlloc, a 11.000 Hz
 SAMP.LVL               muestras que hay que tener en RAM por grupo: efectos comunes, efectos de los niveles 0-16,
                        efectos de los menus y canciones 0-138
 
 Todo en little-endian. Los .DIR: u32 cantidad y, por entrada, 8 x u32 (muestras) o 2 x u32 (voces):
     muestra: id | formato << 16 | nota base << 24, posicion, bytes, muestras, Hz, inicio del bucle, fin del
-             bucle (0 = sin bucle), muestras en la N64
+             bucle (0 = sin bucle), muestra de la N64 en la que empieza (0 salvo en las variantes)
     voz:     posicion (multiplo de 2048), muestras
-SAMP.LVL: 158 x (u16 primero, u16 cantidad) y detras los u16 con los ids. Los niveles y los menus no repiten los
+SAMP.LVL: 158 x (u16 primero, u16 cantidad) y detras los u16 con los ids, variantes incluidas. Los niveles y los menus no repiten los
 comunes; las canciones van completas, asi que hay que quitar lo que ya este cargado.
 El formato es el campo PCMS del AICA (2 = ADPCM de Yamaha, 4 bits, nibble bajo primero).
 
@@ -35,7 +36,7 @@ LEVELS = 17
 VOICE_RATE = 11000  # todas las llamadas a sndStreamAlloc pasan 0x2AF8; la cabecera de 16 clips dice otra cosa
 MAX_LEN = 65504     # el AICA cuenta las muestras de un canal con 16 bits
 UNROLL = 64         # muestras de margen antes de un bucle, ver aica_ready
-AICA_FREE = 1.9e6
+AICA_FREE = 0x200000 - 32 - 2 * 4096  # sin driver de ARM; menos el doble bufer de las dos voces
 MIN_SNR = 10.0      # dB, por muestra y por voz
 MAIN_DATA = 0x45800 - 0x40044c00  # .main.data: direccion -> sitio en la ROM
 COG_VERBS, SONG_GROUPS = 0x4004a820, 0x40048de0
@@ -59,6 +60,7 @@ class MusyX:
 
     def __init__(self, rom):
         self.rom, self.proj, pool = rom, rom.read('sound/proj'), rom.read('sound/pool')
+        self.count = len(rom.read('sound/sdir')) // 28
         self.pool = {}  # id con su tipo -> datos
         for off, kind in zip(U('>4I', pool), (0, None, 0x4000, 0x8000)):
             while kind is not None and U('>I', pool, off)[0] != 0xffffffff:
@@ -70,36 +72,55 @@ class MusyX:
             size, ident = U('>IH', self.proj, off)
             self.groups[ident] = off
             off = size
+        starts = {(a >> 8 & 0xffff, a >> 24, b) for ident, data in self.pool.items() if not ident & 0xc000
+                  for a, b in struct.iter_unpack('>II', data) if a & 0x7f == 0x10 and b}
+        self.variants = sorted({(s, off) for s, mode, x in starts for off in self.grid(mode, x) if off})
         table = U('>I', self.proj, self.groups[0] + 28)[0]
         self.fx = {f[0]: (f[1], f[6]) for f in (U('>HH6B', self.proj, table + 4 + i * 10)
                                                for i in range(U('>H', self.proj, table)[0]))}
         pairs = rom.data[SONG_GROUPS + MAIN_DATA:][:278]
         self.song_group = dict(zip(pairs[::2], pairs[1::2]))
 
-    def samples(self, ident, keys, seen=None):
+    @staticmethod
+    def grid(mode, x):
+        """Arranques que se preparan. Los que dependen del volumen (modos 1 y 2) se redondean al mas cercano."""
+        return [x] if mode == 0 else [x // 2] if x <= 1000 else [x * i // max(2, x // 1500) for i in range(max(2, x // 1500) + 1)]
+
+    def start(self, sample, mode, x, vols):
+        """Muestra o variantes que toca START_SAMPLE con esos volumenes."""
+        steps = self.grid(mode, x)
+        wanted = [x] if mode == 0 else [((127 - v) if mode == 1 else v) * x // 127 for v in vols]
+        offs = {min(steps, key=lambda s: abs(s - w)) for w in wanted}
+        return {self.count + self.variants.index((sample, o)) if o else sample for o in offs}
+
+    def base(self, ident):
+        return self.variants[ident - self.count][0] if ident >= self.count else ident
+
+    def samples(self, ident, keys, vols=range(128), seen=None):
         seen = set() if seen is None else seen
-        if (ident, tuple(keys)) in seen or ident == 0xffff:
+        state = ident, tuple(keys), tuple(vols)
+        if state in seen or ident == 0xffff:
             return set()
-        seen.add((ident, tuple(keys)))
+        seen.add(state)
         out, data = set(), self.pool[ident]
         clamp = lambda k: min(127, max(0, k))
         if ident & 0x8000:
             for i in range(U('>I', data)[0]):
-                mac, low, high, shift = U('>HBBb', data, 4 + i * 12)
+                mac, low, high, shift, volume = U('>HBBbB', data, 4 + i * 12)
                 inside = sorted({clamp(k + shift) for k in keys if low <= k <= high})
                 if inside:
-                    out |= self.samples(mac, inside, seen)
+                    out |= self.samples(mac, inside, sorted({v * volume // 127 for v in vols}), seen)
         elif ident & 0x4000:
             for k in keys:
                 mac, shift = U('>Hb', data, k * 8)
-                out |= self.samples(mac, [clamp(k + shift)], seen)
+                out |= self.samples(mac, [clamp(k + shift)], vols, seen)
         else:
             for a, b in struct.iter_unpack('>II', data):
                 op = a & 0x7f
                 if op == 0x10:
-                    out.add(a >> 8 & 0xffff)
+                    out |= self.start(a >> 8 & 0xffff, a >> 24, b, vols)
                 elif op in (0x06, 0x08, 0x28):  # GOSUB, PLAY_MACRO, TRAP_EVENT
-                    out |= self.samples(a >> 16, range(128), seen)
+                    out |= self.samples(a >> 16, range(128), range(128), seen)
         return out
 
     def fx_samples(self, ident):
@@ -119,7 +140,7 @@ class MusyX:
                 p += 6
             pages.append(page)
         tracks, patterns, channels = U('>3I', s)
-        progs, keys = collections.defaultdict(set), collections.defaultdict(set)
+        progs, keys, vels = (collections.defaultdict(set) for _ in range(3))
         for t, pos in enumerate(U('>38I', s, tracks)):
             chan = s[channels + t]
             while pos:
@@ -138,18 +159,19 @@ class MusyX:
                         n += 4
                     else:
                         keys[chan].add(min(127, max(0, key + shift)))
+                        vels[chan].add(vel)
                         n += 6
         out = set()
         for chan, notes in keys.items():
             for prog in progs[chan] | {self.proj[setup + 4 + chan * 5]}:
                 if prog in pages[chan == 9]:
-                    out |= self.samples(pages[chan == 9][prog], sorted(notes))
+                    out |= self.samples(pages[chan == 9][prog], sorted(notes), sorted(vels[chan]))
         listed, p = set(), U('>I', self.proj, off + 12)[0]  # lo que el grupo declara
         while U('>H', self.proj, p)[0] != 0xffff:
             a, b = U('>HH', self.proj, p)
             listed |= set(range(a & 0x3fff, b + 1)) if a & 0x8000 else {a}
             p += 4 if a & 0x8000 else 2
-        assert out <= listed, (song, out - listed)
+        assert {self.base(i) for i in out} <= listed, song
         return out
 
 
@@ -341,15 +363,24 @@ def resample(x, n):
     return np.clip(np.rint(y), -32768, 32767).astype('<i2')
 
 
-def aica_ready(x, rate, start, end):
-    """Adapta al AICA -> muestras, Hz, inicio y fin del bucle.
+def cut(x, start, end, off):
+    """Variante que empieza en `off`. Si el bucle empieza antes, se gira: suena lo mismo desde ahi."""
+    if not end:
+        return x[off:], 0, 0
+    if off <= start:
+        return x[off:], start - off, end - off
+    return np.concatenate([x[off:end], x[start:off + UNROLL]]), UNROLL, UNROLL + end - start
+
+
+def aica_ready(x, rate, start, end, limit=MAX_LEN):
+    """Adapta al AICA -> muestras, Hz, inicio y fin del bucle. Pasa de `limit` muestras bajando la frecuencia.
 
     Al volver al inicio del bucle el AICA (modo ADPCM, no el de flujo) recupera el estado que tenia el decodificador
     la primera vez que paso por ahi, asi que cada vuelta suena igual y el empalme no chasquea. Pero si el bucle
     empieza en la muestra 0 ese estado es el de arranque, que tarda unas muestras en alcanzar la onda: se copia el
     principio del bucle detras del final y se corre todo UNROLL muestras."""
-    if len(x) > MAX_LEN:
-        ratio = MAX_LEN / len(x)
+    if len(x) > limit:
+        ratio = limit / len(x)
         cuts = [0, start, end, len(x)] if end else [0, len(x)]
         new = [int(c * ratio) for c in cuts]
         x = np.concatenate([resample(x[a:b], d - c) for a, b, c, d in zip(cuts, cuts[1:], new, new[1:]) if b > a])
@@ -360,6 +391,24 @@ def aica_ready(x, rate, start, end):
         x = np.concatenate([x[:end], x[start:start + UNROLL]])
         start, end = start + UNROLL, end + UNROLL
     return x, rate, start, end
+
+
+def fit(full, rates, levels, songs, common):
+    """Largo maximo de cada muestra para que cada nivel entre con cualquiera de sus canciones. Se recortan solo
+    muestras de cancion que no sean pequenas, siempre la de mas frecuencia del caso que no entra."""
+    sizes = [min(n, MAX_LEN) for n in full]
+    total = lambda ids: sum(stored_size(sizes[i] + UNROLL) for i in ids)
+    for fx, _, played, _ in levels:
+        fx = fx | common[0]
+        for song in played | common[2]:
+            while total(fx | songs[song]) > AICA_FREE:
+                big = max((i for i in songs[song] - fx if sizes[i] > 8000), key=lambda i: rates[i] * sizes[i] / full[i])
+                sizes[big] = int(sizes[big] * 0.97)
+    return sizes
+
+
+def stored_size(n):
+    return (n + 1) // 2 + 31 & ~31
 
 
 def snr(x, y):
@@ -395,6 +444,7 @@ def main():
     voice_count = U('>I', mort)[0]
     voice_at = [v & 0xffffff for v in U(f'>{voice_count}I', mort, 4)]
 
+    common, levels, menus, mx, cogs, songs = usage(rom)
     with tempfile.TemporaryDirectory() as tmp:
         build(tmp)
         run = lambda *a: subprocess.run([f'{tmp}/sndconv.exe', a[0], *(f'{tmp}/{x}' for x in a[1:])], check=True)
@@ -405,20 +455,25 @@ def main():
         np.array([(s[2], n) for s, n in zip(smp, n64_len)], '<u4').tofile(f'{tmp}/lista')
         run('n64', 'samp', 'lista', 'pcm')
         pcm = split(np.fromfile(f'{tmp}/pcm', '<i2'), n64_len)
-        ready = [aica_ready(x, s[4] & 0xffffff, s[6], s[6] + s[7] if s[7] else 0) for x, s in zip(pcm, smp)]
+        loops = [(s[6], s[6] + s[7] if s[7] else 0) for s in smp]
+        source = [(x, *l) for x, l in zip(pcm, loops)] + [cut(pcm[i], *loops[i], off) for i, off in mx.variants]
+        origin = [(i, 0) for i in range(len(smp))] + mx.variants
+        limits = fit([len(x) for x, _, _ in source], [smp[i][4] & 0xffffff for i, _ in origin], levels, songs, common)
+        ready = [aica_ready(x, smp[i][4] & 0xffffff, start, end, n)
+                 for (x, start, end), (i, _), n in zip(source, origin, limits)]
         sizes = [len(r[0]) for r in ready]
         np.concatenate([r[0] for r in ready]).tofile(f'{tmp}/pcm')
         np.array(sizes, '<u4').tofile(f'{tmp}/lista')
         run('aica', 'pcm', 'lista', 'adpcm', 'vuelta')
         back = split(np.fromfile(f'{tmp}/vuelta', '<i2'), sizes)
-        stored = [(n + 1) // 2 + 31 & ~31 for n in sizes]
+        stored = [stored_size(n) for n in sizes]
         with open(f'{out}/SAMP.BIN', 'wb') as f:
             f.write(open(f'{tmp}/adpcm', 'rb').read())
         with open(f'{out}/SAMP.DIR', 'wb') as f:
-            f.write(struct.pack('<I', len(smp)))
-            for i, (x, rate, start, end) in enumerate(ready):
-                f.write(struct.pack('<8I', i | 2 << 16 | (smp[i][4] >> 24) << 24, sum(stored[:i]), stored[i], len(x),
-                                    rate, start, end, n64_len[i]))
+            f.write(struct.pack('<I', len(ready)))
+            for n, ((x, rate, start, end), (i, off)) in enumerate(zip(ready, origin)):
+                f.write(struct.pack('<8I', i | 2 << 16 | (smp[i][4] >> 24) << 24, sum(stored[:n]), stored[n], len(x),
+                                    rate, start, end, off))
 
         # Voces
         run('voces', 'mort', 'vpcm', 'informe')
@@ -439,7 +494,6 @@ def main():
         with open(f'{out}/VOICE.DIR', 'wb') as f:
             f.write(struct.pack('<I', len(entries)) + b''.join(struct.pack('<II', *e) for e in entries))
 
-    common, levels, menus, mx, cogs, songs = usage(rom)
     need = [common[0], *(l[0] - common[0] for l in levels), menus[0] - common[0], *(songs[i] for i in range(139))]
     with open(f'{out}/SAMP.LVL', 'wb') as f:
         first = 0
@@ -452,14 +506,17 @@ def main():
     total = lambda ids: sum(stored[i] for i in ids)
     kb = lambda ids: f'{total(ids) / 1024:7.0f}'
     print(f'muestras: {len(smp)} (ADPCM de N64), {len(samp)} -> {sum(stored)} bytes, '
-          f'{sum(s[7] != 0 for s in smp)} con bucle, {sum(n > MAX_LEN for n in n64_len)} reducidas a {MAX_LEN}')
+          f'{sum(s[7] != 0 for s in smp)} con bucle, {sum(n > MAX_LEN for n in n64_len)} reducidas a {MAX_LEN}, {len(mx.variants)} variantes')
+    for (i, off), (x, _, _), n, r in zip(origin, source, limits, ready):
+        if n < min(len(x), MAX_LEN):
+            print(f'muestra {i} desde {off}: de {smp[i][4] & 0xffffff} a {r[1]} Hz para que entren los niveles')
     print(f'voces: {len(voices)}, {len(mort)} -> {voice_bytes} bytes, {info[:, 0].sum() / VOICE_RATE / 60:.1f} min')
     print(f'efectos comunes (los pide el codigo del juego): {len(common[0])} muestras, {kb(common[0])} KB;  '
           f'solo de los menus: {kb(need[18])} KB')
     everywhere = set.intersection(*(l[0] for l in levels)) | common[0]
     print(f'efectos en todos los niveles, con los anteriores: {len(everywhere)} muestras, {kb(everywhere)} KB')
     print('KB por nivel, comunes incluidos (cada muestra se cuenta una vez):')
-    print('nivel  n.efectos  efectos  +cancion mayor  +todas sus canciones  canciones  voces')
+    print('nivel  n.efectos  efectos  +cancion mayor  +todas sus canciones  canciones  voces  sobran con la mayor')
     worst = []
     for i, (fx, music, played, spoken) in enumerate(levels):
         base = common[0] | fx
@@ -468,10 +525,8 @@ def main():
         worst.append(total(base | songs[big]))
         full = base | music | common[1]
         print(f'  {i:2}     {len(base):6}  {kb(base)}  {kb(base | songs[big])} ({big:3})  {kb(full)}'
-              f'{"   " if total(full) <= AICA_FREE else " NO"}           {len(played):6} {len(spoken):7}')
-    for i, size in enumerate(worst):  # aviso, no error de conversion: hay que decidir que se recorta
-        if size > AICA_FREE:
-            print(f'AVISO nivel {i}: los efectos y la cancion mayor son {size} bytes, mas de {AICA_FREE:.0f}')
+              f'{"   " if total(full) <= AICA_FREE else " NO"}           {len(played):6} {len(spoken):7} {(AICA_FREE - worst[-1]) / 1024:7.0f}')
+    expect(max(worst) <= AICA_FREE, 'algun nivel no entra en la RAM de sonido con su cancion mayor')
     print(f'verbos de sonido en los scripts: {dict(cogs.unknown)}')
 
     if check:
@@ -504,7 +559,7 @@ def main():
         print('bucles, solo la parte que se repite: peores ' + ', '.join(f'{i} ({v:.1f})' for v, i in sorted(loops)[:8]))
         expect(min(loops)[0] >= MIN_SNR, 'bucles por debajo del minimo')
         expect(max(sizes) <= 65535, 'muestra demasiado larga')
-        unused = set(range(len(smp))).difference(*need)
+        unused = set(range(len(ready))).difference(*need)
         print(f'muestras que ningun nivel ni cancion pide: {len(unused)}')
     if errors:
         print('\n'.join('ERROR ' + e for e in errors))

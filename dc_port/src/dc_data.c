@@ -10,7 +10,7 @@
 #include "dc_data.h"
 
 #define LEVELS 17
-#define TABLES 10
+#define TABLES 11
 #define PAD32(n) (((n) + 31) & ~31u)
 #define SECTOR(n) (((n) + 2047) & ~2047u)
 #define ARENA (4300 * 1024) /* datos de dos niveles mas lo nuevo del siguiente (peor caso: make_disc.py) */
@@ -360,42 +360,12 @@ static int feed_step(void)
     return !g_feed.chunk[0].busy && !g_feed.chunk[1].busy;
 }
 
-/* La secuencia de una cancion: el juego la lee entera, una a la vez. */
-static struct { uint32_t cart, size; uint8_t *data; DcRead r; } g_song;
-
-static int song_want(uint32_t off)
-{
-    const uint32_t *e = (const uint32_t *)g_table[5], *end = e + g_table_size[5] / 4;
-    for (; e < end && !(e[2] && off - e[0] < PAD32(e[2])); e += 4)
-        ;
-    if (e == end)
-        return 0;
-    if (g_song.size && g_song.cart == e[0]) {
-        if (g_song.r.done < 0)
-            dc_read_async(&g_song.r);
-        return 1;
-    }
-    if (g_song.size && !g_song.r.done && !read_cancel(&g_song.r))
-        return 1;
-    g_song.cart = e[0];
-    g_song.size = PAD32(e[2]);
-    free(g_song.data);
-    g_song.data = memalign(32, g_song.size);
-    if (!g_song.data)
-        arch_panic("sin memoria para la cancion");
-    g_song.r = (DcRead){ .file = "SONGS.BIN", .off = e[1], .len = g_song.size, .dst = g_song.data, .urgent = 1 };
-    dc_read_async(&g_song.r);
-    return 1;
-}
-
 const uint8_t *dc_cart(uint32_t off, uint32_t len)
 {
     const Bundle *b[2] = { &g_common, &g_menu };
     int k, i;
     if (g_cur.level >= 0 && !g_feed.active && off >= g_cur.cart && off + len <= g_cur.cart + PAD32(g_cur.size))
         return g_cur.data + (off - g_cur.cart);
-    if (g_song.r.done > 0 && off - g_song.cart < g_song.size && off + len <= g_song.cart + g_song.size)
-        return g_song.data + (off - g_song.cart);
     for (k = 0; k < 2; k++) {
         const Item *it = b[k]->items;
         for (i = 0; i < b[k]->n; i++) /* las lecturas del juego redondean a 16 */
@@ -449,16 +419,25 @@ int dc_data_want(uint32_t off)
 {
     int n = level_of(off);
     if (n < 0)
-        return song_want(off);
+        return 0;
     level_want(n);
     return 1;
 }
+
+static int g_refeed;
+void dc_data_refeed(void) { g_refeed = 1; }
 
 void dc_data_poll(void)
 {
     if (!g_started)
         return;
     level_step(&g_next);
+    if (g_refeed && g_cur.level >= 0 && !g_feed.active && (g_next.level < 0 || read_cancel(&g_next.r))) {
+        g_next.level = -1; /* la entrega usa su sitio en la arena */
+        g_refeed = 0;
+        g_wanted = timer_ms_gettime64();
+        feed_begin();
+    }
     if (g_feed.active) {
         if (!feed_step())
             return;

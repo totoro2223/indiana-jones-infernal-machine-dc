@@ -9,6 +9,8 @@
  * El 2D crece un poco en cada dibujo, de modo que el orden de la lista se conserva aunque
  * los opacos vayan a OP y los transparentes a TR. */
 #include <kos.h>
+#include <malloc.h>
+#include <unistd.h>
 #include <dc/sq.h>
 #include <string.h>
 
@@ -1317,9 +1319,10 @@ static void render(uint32_t dl)
     dc_gfx_stats.us_walk = timer_us_gettime64() - b;
     if (dc_gfx_frames++ % 300 == 0) {
         const DcGfxStats *s = &dc_gfx_stats;
-        printf("[gfx] cuadro %lu: %lu ordenes, %lu tri, %lu perdidos, sin textura %lu, subidas %lu, sin tratar %lu (%08lx), CPU %lu us, espera %lu us, VRAM libre %lu KB\n",
+        printf("[gfx] cuadro %lu: %lu ordenes, %lu tri, %lu perdidos, sin textura %lu, subidas %lu, sin tratar %lu (%08lx), CPU %lu us, espera %lu us, VRAM libre %lu KB, monton libre %lu KB + %lu KB en huecos\n",
                dc_gfx_frames, s->cmds, s->tris, s->dropped, s->tex_missing, s->tex_uploads, s->unhandled, dc_gfx_unhandled[0],
-               s->us_walk, s->us_wait, (unsigned long)pvr_mem_available() / 1024);
+               s->us_walk, s->us_wait, (unsigned long)pvr_mem_available() / 1024,
+               (0x8cff0000u - (unsigned long)sbrk(0)) / 1024, (unsigned long)mallinfo().fordblks / 1024); /* 64 KB de pila arriba */
     }
 }
 

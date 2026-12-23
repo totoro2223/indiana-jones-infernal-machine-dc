@@ -11,6 +11,8 @@ set(PC ${REPO}/pc_port)
 # --- Juego: los TU originales; el hardware (libultra/io) lo sustituye src/dc_hw.c ---
 file(GLOB_RECURSE game_src CONFIGURE_DEPENDS ${GAME}/*.c)
 list(FILTER game_src EXCLUDE REGEX "/libultra/(libc|gu|io)/|/libultra/os/(gettime|settime|settimer|timerintr|initialize|virtualtophysical|(re)?setglobalintmask)\\.c$|/main/io/heap\\.c$")
+# El mezclador de MusyX y las voces GSM los sustituye src/dc_snd.c.
+list(FILTER game_src EXCLUDE REGEX "/musyx/runtime/(hardware_(cache|dsp|studio)|stream|stream_core)\\.c$|/main/io/stream_dma\\.c$|/overlay/audio(/.*|_stream_slot_cell_ptr_get)\\.c$")
 # Parches sobre una copia: ganchos del guardado rapido (01 del pc_port) y los de patches/.
 file(GLOB dc_patches CONFIGURE_DEPENDS patches/*.patch)
 file(REMOVE_RECURSE ${CMAKE_BINARY_DIR}/patches)
@@ -38,7 +40,7 @@ set_source_files_properties(${GAME}/musyx/runtime/snd_midictrl.c PROPERTIES COMP
 
 # --- Capa de Dreamcast y rutinas ASM del original ya escritas en C en el pc_port ----
 add_library(base OBJECT
-  src/main.c src/dc_os.c src/dc_hw.c src/dc_data.c src/dc_stub.c src/dc_save.c src/dc_selftest.c src/dc_asmtest.c src/dc_switch.S src/dc_math.S src/dc_geom.S src/dc_naboo.c src/dc_tex.c
+  src/main.c src/dc_os.c src/dc_hw.c src/dc_data.c src/dc_snd.c src/dc_save.c src/dc_selftest.c src/dc_asmtest.c src/dc_switch.S src/dc_math.S src/dc_geom.S src/dc_naboo.c src/dc_tex.c
   ${PC}/src/hle/pc_hle_asm_rewrites.c ${PC}/src/hle/pc_hle_closure_stubs.c
   ${PC}/src/hle/pc_hle_cog_vm.c ${PC}/src/hle/pc_cache_range.c ${PC}/src/hle/pc_libm_alias.c)
 target_include_directories(base PRIVATE include ${PC}/include ${PORTS}/include)
@@ -57,6 +59,18 @@ set_source_files_properties(${PC}/src/hle/pc_hle_asm_rewrites.c PROPERTIES COMPI
   "math_scalar_util_3=ref_math_scalar_util_3;math_scalar_util_4=ref_math_scalar_util_4;math_scalar_util_5=ref_math_scalar_util_5;rle_zero_fill_writer=ref_rle_zero_fill_writer")
 set_source_files_properties(${GAME}/main/math/math_lib.c PROPERTIES COMPILE_DEFINITIONS
   "vec3_normalize=ref_vec3_normalize;math_scalar_util_2=ref_math_scalar_util_2")
+
+option(DC_SND_TEST "Autoprueba del sonido (src/dc_sndtest.c) en vez del juego" OFF)
+if(DC_SND_TEST)
+  target_sources(base PRIVATE src/dc_sndtest.c)
+  target_compile_definitions(base PRIVATE DC_SND_TEST=1)
+  set_source_files_properties(src/dc_snd.c PROPERTIES COMPILE_DEFINITIONS heap_alloc=dc_sndtest_alloc) # sin el heap del juego
+endif()
+
+option(DC_SND_LOG "El sonido cuenta por el puerto serie que tiene en marcha" OFF)
+if(DC_SND_LOG)
+  target_compile_definitions(base PRIVATE DC_SND_LOG=1)
+endif()
 
 # --- Datos del juego y alias de nombres -------------------------------------------
 # Los punteros a funcion de los datos necesitan saber que funciones existen: van despues de compilar.
