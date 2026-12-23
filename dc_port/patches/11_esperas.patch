@@ -16,3 +16,14 @@
      return res == 0;
  }
  
+--- a/main/gfx/vi_fb_mode.c
++++ b/main/gfx/vi_fb_mode.c
+@@ -518,7 +518,7 @@
+         vi_slot_claim_dispatch();
+         osSendMesg(&audio_cmd_ring_lock, 0, 0);
+         if (g_vi_retrace_wait_pending != 0) {
+-            osSendMesg(&l7_audio_cmd_worker_port, 0, 1);
++            osSendMesg(&l7_audio_cmd_worker_port, 0, 0); /* DC: con varios vblanks seguidos, bloquearse aqui era un abrazo mortal */
+         }
+         for (i = 0; i < 2; i++) {
+             if (coldtbl_ptr.u64_view.cbs[i] != 0) {

@@ -165,6 +165,46 @@ static void thread_start(void)
     os_thread_cleanup();
 }
 
+/* Las pilas del juego (desde 512 bytes) estan medidas para la N64; sobre ellas corren tambien
+ * dc_os_poll y KOS. Cada hilo recibe una de estas. */
+#define STACKS 16
+#define STACK_WORDS 2048
+#define STACK_MARK 0x50494c41u
+static uint32_t g_stacks[STACKS][STACK_WORDS] __attribute__((aligned(32)));
+static GuestThread *g_stack_of[STACKS];
+
+static int thread_alive(const GuestThread *t)
+{
+    const GuestThread *p;
+    for (p = os_created_thread_list; p && p->priority >= 0; p = p->tlnext)
+        if (p == t)
+            return 1;
+    return 0;
+}
+
+static uint32_t *stack_top(GuestThread *t)
+{
+    int i, k = -1;
+    for (i = 0; i < STACKS && g_stack_of[i] != t; i++)
+        if (k < 0 && !thread_alive(g_stack_of[i]))
+            k = i;
+    if (i < STACKS)
+        k = i;
+    if (k < 0)
+        arch_panic("faltan pilas para los hilos del juego");
+    g_stack_of[k] = t;
+    g_stacks[k][0] = STACK_MARK;
+    return g_stacks[k] + STACK_WORDS;
+}
+
+static void stack_check(void)
+{
+    int i;
+    for (i = 0; i < STACKS; i++)
+        if (g_stack_of[i] && g_stacks[i][0] != STACK_MARK)
+            arch_panic("un hilo del juego desbordo su pila");
+}
+
 static void dispatch(uint32_t *save_sp)
 {
     static GuestThread waiting = { .priority = 0x7fffffff };
@@ -177,7 +217,7 @@ static void dispatch(uint32_t *save_sp)
     t->state = 4; /* OS_STATE_RUNNING */
     os_running_thread = t;
     if (t->fpcsr == FPCSR_NEW) {
-        uint32_t *f = (uint32_t *)(t->sp & ~7u) - 15; /* marco de dc_switch.S */
+        uint32_t *f = stack_top(t) - 15; /* marco de dc_switch.S; la pila queda alineada a 8 */
         memset(f, 0, 15 * 4);
         f[4] = FPSCR_GAME;
         f[7] = (uint32_t)thread_start;
@@ -185,6 +225,7 @@ static void dispatch(uint32_t *save_sp)
         t->sr = 1;
         t->fpcsr = FPCSR_RUN;
     }
+    stack_check();
     g_sr = t->sr & 1;
     if (save_sp != &t->sp) /* si despierta el mismo que espera, su sp aun no se guardo */
         dc_switch(save_sp, t->sp);

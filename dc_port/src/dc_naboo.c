@@ -1279,7 +1279,7 @@ void dc_gfx_init(void)
 }
 
 volatile uint32_t dc_gfx_frames;
-static void render(uint32_t dl)
+void dc_gfx_submit(uint32_t dl)
 {
     uint64_t a, b;
     int i;
@@ -1315,36 +1315,19 @@ static void render(uint32_t dl)
             pvr_prim(out[i].base, out[i].n * sizeof(V));
             pvr_list_finish();
         }
+    static unsigned long top_tris, top_cpu;
+    if (dc_gfx_stats.tris > top_tris) top_tris = dc_gfx_stats.tris;
     pvr_scene_finish();
     dc_gfx_stats.us_walk = timer_us_gettime64() - b;
+    if (dc_gfx_stats.us_walk > top_cpu) top_cpu = dc_gfx_stats.us_walk;
     if (dc_gfx_frames++ % 300 == 0) {
         const DcGfxStats *s = &dc_gfx_stats;
-        printf("[gfx] cuadro %lu: %lu ordenes, %lu tri, %lu perdidos, sin textura %lu, subidas %lu, sin tratar %lu (%08lx), CPU %lu us, espera %lu us, VRAM libre %lu KB, monton libre %lu KB + %lu KB en huecos\n",
+        printf("[gfx] cuadro %lu: %lu ordenes, %lu tri, %lu perdidos, sin textura %lu, subidas %lu, sin tratar %lu (%08lx), CPU %lu us, espera %lu us, VRAM libre %lu KB, monton libre %lu KB + %lu KB en huecos, tri max %lu, CPU max %lu us\n",
                dc_gfx_frames, s->cmds, s->tris, s->dropped, s->tex_missing, s->tex_uploads, s->unhandled, dc_gfx_unhandled[0],
                s->us_walk, s->us_wait, (unsigned long)pvr_mem_available() / 1024,
-               (0x8cff0000u - (unsigned long)sbrk(0)) / 1024, (unsigned long)mallinfo().fordblks / 1024); /* 64 KB de pila arriba */
+               (0x8cff0000u - (unsigned long)sbrk(0)) / 1024, (unsigned long)mallinfo().fordblks / 1024, top_tris, top_cpu); /* 64 KB de pila arriba */
+        top_tris = top_cpu = 0;
     }
-}
-
-/* El hilo del juego que lanza las tareas del RSP tiene 1 KB de pila, y debajo el contexto de otro
- * hilo: se dibuja en una pila propia. */
-extern void dc_switch(uint32_t *save_sp, uint32_t new_sp);
-static uint32_t g_dl, g_caller_sp, g_own_sp;
-static void on_own_stack(void)
-{
-    render(g_dl);
-    dc_switch(&g_own_sp, g_caller_sp);
-}
-
-void dc_gfx_submit(uint32_t dl)
-{
-    static uint32_t stack[2048] __attribute__((aligned(32)));
-    uint32_t *f = &stack[2048] - 16; /* marco de dc_switch.S, alineado a 8 */
-    memset(f, 0, 16 * 4);
-    f[4] = 0x00040000u; /* FPSCR del juego */
-    f[7] = (uint32_t)on_own_stack;
-    g_dl = dl;
-    dc_switch(&g_caller_sp, (uint32_t)f);
 }
 
 void dc_gfx_snapshot(uint16_t *dst, int w, int h)

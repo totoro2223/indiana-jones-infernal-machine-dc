@@ -431,7 +431,7 @@ static void level(void)
 
 void dc_gfx_test(void)
 {
-    thd_get_current()->stack = NULL; /* dc_gfx_submit dibuja en pila propia, como en dc_os_init */
+    thd_get_current()->stack = NULL; /* como en dc_os_init */
     dc_gfx_init();
     synthetic();
     thd_sleep(6000);

@@ -133,7 +133,7 @@ static int evict(void)
 static pvr_ptr_t vram(uint32_t size)
 {
     pvr_ptr_t p;
-    while (!(p = pvr_mem_malloc(size)))
+    while (pvr_mem_available() < size || !(p = pvr_mem_malloc(size))) /* KOS protesta por el puerto serie si no cabe */
         if (!evict()) return NULL;
     return p;
 }
