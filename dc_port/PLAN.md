@@ -298,10 +298,8 @@ Vista más pesada del nivel 0 en Flycast: 23,6 ms de trabajo por cuadro (antes 2
 Interpolar entre pasos de lógica: aplazado. La lógica pura es 2-3 ms; el dibujo, la mayor parte.
 Cancelado por el usuario: recorrido de los 17 niveles y prueba estricta de MMU.
 
-**Tarea para más adelante: modo N64 original.** Pedido: lógica visual exactamente igual al original o lo más
-parecida posible. Borrador sin probar en `dc_port/pendientes/modo-n64.patch` (320x240, sin mipmaps suavizados, sombras del
-juego, sin relieve; compiló). Aplicar con `git apply --ignore-whitespace` en el repo. Falta probarlo y comparar
-filtro de texturas, mezclas, niebla y bordes con la N64.
+**Modo N64 original:** hecho (menú de imagen, `MODE` = `ORIGINAL N64`, 320x240). Probado en el nivel 0 y
+en el inventario. Sin comparar con una N64: filtro de texturas, mezclas, niebla y bordes.
 
 Arreglado al preparar el primer disco de prueba (`ijim_dc_prueba.cdi`): START no pasaba del título (la espera al PVR
 paraba también a los hilos de fondo; ahora espera solo el principal, `dc_frame_wait`). Guardado rápido sin memoria:
@@ -309,9 +307,45 @@ ahora comprime sobre la propia copia; comprobado en el PC, **sin probar en el ju
 
 Menú de imagen y sombras: su VRAM se reserva al arrancar (en plena partida no quedaba sitio). Falta verlo dentro del nivel.
 
-Otros pendientes: seguir bajando el trabajo por cuadro (triángulos, `dc_shadow_tri`, luces); `test.ps1` y `gfxtest.ps1`;
-guardado y carga rápidos; cuadrado marrón tras los logos; sombras con varios enemigos y tras carga rápida; franja oscura en el suelo del nivel 0; borrar partida, créditos y
-tesoros; recarga tras apagar; vibración; reverb y volúmenes; vehículos y jefes; prueba en consola.
+### 5.6 Pruebas sin manos (24/12/2026)
+Opción `IJIM_SCRIPT=<guion.h>` (`src/dc_script.c`): pulsa el mando a horas fijas y saca capturas por el
+puerto serie; `tools/capturas.py registro salida.png` las arma. Compilar aparte con
+`build.ps1 -Build <carpeta>`. Con la serie redirigida a un archivo es fiable; leyendo la consola de
+Flycast (`run_flycast.ps1`) las capturas se atascan.
+
+**Visto así:** menús principal, opciones y de imagen; partida nueva hasta jugar; inventario; guardado y
+carga rápidos en partida (55 ms y 1,5 s; 41 bloques de VMU); modo N64; logos y demos.
+
+**Cargas:** nivel 0, 57 ms de espera; demos, 0,05-0,5 s salvo la primera tras el título (3,4 s, porque
+ahí se adelanta el nivel 0).
+
+**Rendimiento (nivel 0, quieto, gráficos completos):** 26,1 ms de trabajo por cuadro, 30 fps en Flycast.
+Lo grande: `triangles` 3,5, `walk` 1,9, `dc_shadow_tri` 1,8, `particles` + `particle_step` 2,6 ms.
+La meta de consola (19,6) pide ASM en esas rutinas.
+
+**Ensamblador de sombras y partículas (24/12/2026).**
+- ASM con su C de referencia en `[selftest]` (`silueta`, `sombra`): `dc_shadow_xform`, `dc_shadow_far`,
+  `dc_span_edge`, `dc_span_or` (`src/dc_geom.S`).
+- `movca.l` en los vértices de sombra y de partículas que van a RAM (no al opaco, que va por las colas).
+  Flycast no emula la caché: solo se verá el efecto, o un fallo, en consola.
+- `particle_step`: las tablas de velocidad se eligen una vez y hay una sola multiplicación por eje
+  (comparado en juego con el cálculo anterior: 0 diferencias en 2,2 millones de partículas; sigue en C).
+- Medido en Flycast: 26,13 → 25,95 ms. Se quedan aunque el emulador casi no lo note.
+- `triangles`: cada vértice con textura se escribe con `dc_vertex` (ASM en línea, `include/dc_geom.h`;
+  prueba `vertice`), y con `movca.l` si va a RAM. En Flycast `triangles` mide 3,68 ms (antes 3,57); se
+  queda, falta medirlo en consola.
+- Queda en C: `particles`, `dc_shadow_tri`, `walk` y el descarte y el color de `triangles`.
+
+**Mirado y sin cambiar:**
+- Cuadrado tras el engranaje de LucasArts: es un polígono del modelo que el juego pide opaco.
+- Nieve a cuadraditos: la textura de la partícula es un disco, pero su paleta no tiene colores transparentes.
+- Hueco en "ST ART": es la forma de las letras.
+- Reverberación: no hace falta; el juego no registra ningún efecto (`sndAddStudioCallback` sin llamadas).
+- Franja oscura del nivel 0: no se vio en las vistas capturadas.
+
+**Pendiente:** pantalla negra al saltar la escena (no reproducida); terminar un nivel y pasar al siguiente;
+borrar partida, créditos y tesoros (hacen falta niveles terminados); vibración, sonido de oído, vehículos,
+jefes, DreamShell y consola real.
 
 ## 6. Qué se reutiliza
 

@@ -11,6 +11,7 @@
 #include "dc_bump.h"
 #include "dc_gfx.h"
 #include "dc_save.h"
+#include "dc_script.h"
 #include "dc_shadow.h"
 
 #define CW 12
@@ -81,22 +82,22 @@ void dc_ui_notice(const char *s)
 /* --- Menu de imagen ------------------------------------------------------------------------- */
 volatile int dc_ui_menu_open;
 static int g_fps, g_row;
-static const struct { const char *name; int relief, soft; } kMode[] = {
-    { "GRAPHICS", 1, 1 }, { "PERFORMANCE", 0, 1 }, { "ORIGINAL", 0, 0 },
+static const struct { const char *name; int relief, soft, low; } kMode[] = {
+    { "GRAPHICS", 1, 1, 0 }, { "PERFORMANCE", 0, 1, 0 }, { "ORIGINAL N64", 0, 0, 1 },
 };
-enum { MODES = 3, ROWS = 5 };
+enum { MODES = 3, ROWS = 6 };
 
-uint32_t dc_opt_value(void) { return 0x49440000u | dc_bump_on | dc_shadow_on << 1 | g_fps << 2; }
+uint32_t dc_opt_value(void) { return 0x49440000u | dc_bump_on | dc_shadow_on << 1 | g_fps << 2 | dc_gfx_low << 3; }
 void dc_opt_load(uint32_t v)
 {
     if (v >> 16 != 0x4944) return;
-    dc_bump_on = v & 1; dc_shadow_on = v >> 1 & 1; g_fps = v >> 2 & 1;
+    dc_bump_on = v & 1; dc_shadow_on = v >> 1 & 1; g_fps = v >> 2 & 1; dc_gfx_low = v >> 3 & 1;
 }
 
 static int mode(void)
 {
     int i;
-    for (i = 0; i < MODES && (kMode[i].relief != dc_bump_on || kMode[i].soft != dc_shadow_on); i++) ;
+    for (i = 0; i < MODES && (kMode[i].relief != dc_bump_on || kMode[i].soft != dc_shadow_on || kMode[i].low != dc_gfx_low); i++) ;
     return i;
 }
 
@@ -104,8 +105,7 @@ int dc_ui_menu_step(void)
 {
     static uint32_t was = ~0u;
     static int closing;
-    maple_device_t *d = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
-    cont_state_t *st = d ? maple_dev_status(d) : NULL;
+    cont_state_t *st = dc_pad(0);
     uint32_t now = st ? st->buttons : 0, hit;
     int turn;
     if (st && st->joyy < -64) now |= CONT_DPAD_UP;
@@ -126,26 +126,27 @@ int dc_ui_menu_step(void)
     if (turn && g_row == 0) {
         int m = mode();
         m = m == MODES ? 0 : (m + turn + MODES) % MODES;
-        dc_bump_on = kMode[m].relief; dc_shadow_on = kMode[m].soft;
+        dc_bump_on = kMode[m].relief; dc_shadow_on = kMode[m].soft; dc_gfx_low = kMode[m].low;
     }
     if (turn && g_row == 1) dc_bump_on ^= 1;
     if (turn && g_row == 2) dc_shadow_on ^= 1;
-    if (turn && g_row == 3) g_fps ^= 1;
-    if (hit & (CONT_B | CONT_START) || (g_row == 4 && hit & CONT_A)) closing = 1;
+    if (turn && g_row == 3) dc_gfx_low ^= 1;
+    if (turn && g_row == 4) g_fps ^= 1;
+    if (hit & (CONT_B | CONT_START) || (g_row == 5 && hit & CONT_A)) closing = 1;
     return 1;
 }
 
 static pvr_vertex_t *menu(pvr_vertex_t *v)
 {
     const char *val[ROWS] = { mode() < MODES ? kMode[mode()].name : "CUSTOM", dc_bump_on ? "ON" : "OFF",
-                              dc_shadow_on ? "SOFT" : "ORIGINAL", g_fps ? "ON" : "OFF", "" };
-    static const char *name[ROWS] = { "MODE", "BUMP MAPPING", "SHADOWS", "FPS COUNTER", "BACK" };
-    int i;
-    v = text(v, 320 - 15 * CW / 2, 130, "DISPLAY OPTIONS", 0xFFFFE070);
+                              dc_shadow_on ? "SOFT" : "ORIGINAL", dc_gfx_low ? "320X240" : "640X480", g_fps ? "ON" : "OFF", "" };
+    static const char *name[ROWS] = { "MODE", "BUMP MAPPING", "SHADOWS", "RESOLUTION", "FPS COUNTER", "BACK" };
+    int i, x = dc_gfx_w / 2, y = dc_gfx_h / 2 - 98;
+    v = text(v, x - 15 * CW / 2, y, "DISPLAY OPTIONS", 0xFFFFE070);
     for (i = 0; i < ROWS; i++) {
         uint32_t c = i == g_row ? 0xFFFFFFFF : 0xFFB09040;
-        v = text(v, 150, 180 + i * 32, name[i], c);
-        v = text(v, 490 - (int)strlen(val[i]) * CW, 180 + i * 32, val[i], c);
+        v = text(v, x - 150, y + 36 + i * 26, name[i], c);
+        v = text(v, x + 150 - (int)strlen(val[i]) * CW, y + 36 + i * 26, val[i], c);
     }
     return v;
 }
@@ -167,7 +168,7 @@ int dc_ui_cells(void *cells, int max)
         cxt.gen.culling = PVR_CULLING_NONE;
         cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
         pvr_poly_compile((pvr_poly_hdr_t *)v++, &cxt);
-        v = quad(v, 120, 110, 400, 240, FRONT / 2, 0, 0, 0xC0000000);
+        v = quad(v, dc_gfx_w / 2 - 158, dc_gfx_h / 2 - 108, 316, 216, FRONT / 2, 0, 0, 0xC0000000);
     }
     pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_NONTWIDDLED, 512, 128, tex, PVR_FILTER_NONE);
     cxt.gen.culling = PVR_CULLING_NONE;
@@ -175,12 +176,12 @@ int dc_ui_cells(void *cells, int max)
     pvr_poly_compile((pvr_poly_hdr_t *)v++, &cxt);
     if (g_left > 0) {
         g_left--;
-        v = text(v, 320 - (int)strlen(g_text) * CW / 2, 400, g_text, 0xFFFFE070);
+        v = text(v, dc_gfx_w / 2 - (int)strlen(g_text) * CW / 2, dc_gfx_h * 5 / 6, g_text, 0xFFFFE070);
     }
     if (g_fps) {
         char s[24];
         snprintf(s, sizeof s, "%d.%d  %lu", fps / 10, fps % 10, (unsigned long)dc_gfx_us / 1000);
-        v = text(v, 40, 24, s, 0xFF80FF80);
+        v = text(v, dc_gfx_w / 16, dc_gfx_h / 20, s, 0xFF80FF80);
     }
     if (dc_ui_menu_open) v = menu(v);
     return v - (pvr_vertex_t *)cells;

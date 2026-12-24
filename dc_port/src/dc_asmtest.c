@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include <arch/timer.h>
+#include <dc/fmath.h>
 #include <dc/matrix.h>
 
 #include "dc_geom.h"
@@ -193,6 +194,106 @@ static int test_light(void)
     printf("[asm] %s: %u ns, en C %u ns\n", label, (unsigned)((t1 - t0) / 2000), \
            (unsigned)((timer_ns_gettime64() - t1) / 2000)); } while (0)
 
+static void ref_span_edge(int32_t (*lr)[2], int32_t x, int32_t n, int32_t k, int rows)
+{
+    for (; rows--; lr++, x = n, n += k) {
+        int32_t l = x < n ? x : n, r = x < n ? n : x;
+        if (l < (*lr)[0]) (*lr)[0] = l;
+        if (r > (*lr)[1]) (*lr)[1] = r;
+    }
+}
+
+static void ref_span_or(uint64_t *row, const int32_t (*lr)[2], int rows, int max)
+{
+    for (; rows--; row++, lr++) {
+        int l = (*lr)[0] >> 16, r = (*lr)[1] >> 16;
+        if (l < 1) l = 1;
+        if (r > max) r = max;
+        if (r >= l) *row |= (~0ull >> (63 - (r - l))) << l;
+    }
+}
+
+static int test_span(void)
+{
+    static int32_t a[64][2], b[64][2];
+    static uint64_t ra[64], rb[64];
+    for (int t = 0; t < 4000; t++) {
+        int rows = 1 + rnd() % 64;
+        int32_t x = rnd() % (64 << 16), n = rnd() % (64 << 16), k = (int)(rnd() % 0x20000) - 0x10000;
+        for (int i = 0; i < 64; i++) {
+            a[i][0] = b[i][0] = t & 1 ? 64 << 16 : rnd() % (64 << 16);
+            a[i][1] = b[i][1] = t & 1 ? 0 : rnd() % (64 << 16);
+            ra[i] = rb[i] = t & 2 ? 0 : (uint64_t)rnd() << 32 | rnd();
+        }
+        dc_span_edge(a, x, n, k, rows);
+        ref_span_edge(b, x, n, k, rows);
+        if (memcmp(a, b, sizeof a)) return 0;
+        dc_span_or((uint32_t (*)[2])ra, (const int32_t (*)[2])a, rows, 62);
+        ref_span_or(rb, (const int32_t (*)[2])b, rows, 62);
+        if (memcmp(ra, rb, sizeof ra)) return 0;
+    }
+    return 1;
+}
+
+static int test_shadow(void)
+{
+    static DcVtx v[33];
+    static float got[32][8] __attribute__((aligned(32)));
+    static matrix_t m __attribute__((aligned(32)));
+    int some = 0, none = 0;
+    for (int t = 0; t < 3000; t++) {
+        for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) m[i][j] = i == 3 && j == 3 ? 1 : j == 3 ? 0 : frnd(i == 3 ? 3 : 0.01f);
+        float spread = t & 1 ? 200 : 20, ox = frnd(100), oy = frnd(100), ow = frnd(100);
+        for (int i = 0; i < 32; i++) v[i].x = ox + frnd(spread), v[i].y = oy + frnd(spread), v[i].w = ow + frnd(spread);
+        float dist = 1 + frnd(0.5f), fade = 1.5f + frnd(1), h = 0.5f * (1 + fade / dist);
+        const float p[5] = { dist, dist * (1 / 3.0f), fade, -0.25f, 0.5f }, q[4] = { 0.5f - h, 0.5f + h, -0.25f, fade };
+        uint32_t all = 63, farc = 63;
+        mat_load((const matrix_t *)&m);
+        uint32_t got_all = dc_shadow_xform(got, v, p);
+        int got_far = dc_shadow_far(v, q);
+        for (int i = 0; i < 32; i++) {
+            float x = v[i].x, y = v[i].y, z = v[i].w, w = 1;
+            mat_trans_nodiv(x, y, z, w);
+            float k = dist + z, l = p[1];
+            k = frsqrt(k > l ? k : l);
+            k = dist * k * k;
+            float pu = 0.5f + (x - 0.5f) * k, pv = 0.5f + (y - 0.5f) * k;
+            const float want[6] = { x, y, z, 0, pu, pv };
+            for (int c = 0; c < 6; c++)
+                if (c != 3 && fabsf(got[i][c] - want[c]) > 1e-4f * (1 + fabsf(want[c]))) return 0;
+            float gu = got[i][4], gv = got[i][5], gd = got[i][2];
+            uint32_t o, out = (gu < 0) | (gu > 1) << 1 | (gv < 0) << 2 | (gv > 1) << 3 | (gd < -0.25f) << 4 | (gd > fade) << 5;
+            memcpy(&o, &got[i][3], 4);
+            if (o != out) return 0;
+            all &= out;
+            farc &= (x < q[0]) | (x > q[1]) << 1 | (y < q[0]) << 2 | (y > q[1]) << 3 | (z < -0.25f) << 4 | (z > fade) << 5;
+        }
+        if (got_all != all || got_far != (farc != 0)) return 0;
+        if (farc) none++; else some++;
+    }
+    printf("[asm] sombra: %d lotes fuera de la caja y %d dentro\n", none, some);
+    return none > 100 && some > 100; /* las dos ramas se probaron */
+}
+
+static int test_vertex(void)
+{
+    static DcVtx q;
+    static union { uint32_t w[8]; float f[8]; } got __attribute__((aligned(32)));
+    for (int t = 0; t < 20000; t++) {
+        uint32_t sh[4] = { 0, rnd() * 2654435761u, rnd() * 2654435761u, 0 }, st = rnd() * 2654435761u, cmd = rnd();
+        q.sx = frnd(640); q.sy = frnd(480); q.iw = frnd(10);
+        float mk = 1 + frnd(0.01f), su = frnd(0.1f), ou = frnd(2), sv = frnd(0.1f), ov = frnd(2);
+        memset(&got, 0x5A, sizeof got);
+        dc_vertex(&got, &q, sh, st, mk, su, ou, sv, ov, cmd);
+        if (got.w[0] != cmd || got.f[1] != q.sx || got.f[2] != q.sy || got.w[6] != sh[1] || got.w[7] != sh[2]) return 0;
+        const float want[3] = { q.iw * mk, (int16_t)(st >> 16) * su + ou, (int16_t)st * sv + ov };
+        const float have[3] = { got.f[3], got.f[4], got.f[5] };
+        for (int i = 0; i < 3; i++)
+            if (fabsf(have[i] - want[i]) > 1e-5f * (1 + fabsf(want[i]) + 2)) return 0;
+    }
+    return 1;
+}
+
 static int test_copy(void)
 {
     static uint32_t src[40] __attribute__((aligned(32))), dst[44] __attribute__((aligned(32))), want[16], got[16];
@@ -214,7 +315,7 @@ static int test_copy(void)
 int dc_asm_selftest(void)
 {
     static const struct { const char *name; int (*fn)(void); } tests[] = {
-        {"matematicas", test_math}, {"visibilidad", test_rle}, {"vertices", test_xform}, {"luces", test_light}, {"copias", test_copy}};
+        {"matematicas", test_math}, {"visibilidad", test_rle}, {"vertices", test_xform}, {"luces", test_light}, {"copias", test_copy}, {"silueta", test_span}, {"sombra", test_shadow}, {"vertice", test_vertex}};
     float a[12], b[12];
     int ok = 1;
     for (unsigned i = 0; i < sizeof(tests) / sizeof(*tests); i++)

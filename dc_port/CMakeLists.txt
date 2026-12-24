@@ -78,7 +78,7 @@ endif()
 # Los punteros a funcion de los datos necesitan saber que funciones existen: van despues de compilar.
 set(IJIM_ROM ${REPO}/../rom/ijim_usa.z64 CACHE FILEPATH "ROM USA .z64 del usuario; vacio = datos a cero")
 set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_gamedata.py)
-file(GENERATE OUTPUT objects.txt CONTENT "$<JOIN:$<TARGET_OBJECTS:game>,\n>\n$<JOIN:$<TARGET_OBJECTS:base>,\n>\n")
+file(GENERATE OUTPUT objects.txt CONTENT "\"$<JOIN:$<TARGET_OBJECTS:game>,\"\n\">\"\n\"$<JOIN:$<TARGET_OBJECTS:base>,\"\n\">\"\n") # comillas: rutas con espacios
 add_custom_command(OUTPUT gamedata.S aliases.ld
   COMMAND ${Python3_EXECUTABLE} ${GEN} ${PC} objects.txt ${CMAKE_NM} gamedata.S aliases.ld ${IJIM_ROM}
   DEPENDS ${GEN} ${PC}/src/data_symbols.S ${PC}/src/fn_aliases.ld ${IJIM_ROM}
@@ -111,6 +111,11 @@ endif()
 set(IJIM_LEVEL "" CACHE STRING "Entra directo a ese nivel (0-16), para pruebas")
 if(NOT IJIM_LEVEL STREQUAL "")
   set_property(SOURCE src/main.c APPEND PROPERTY COMPILE_DEFINITIONS IJIM_LEVEL=${IJIM_LEVEL})
+endif()
+set(IJIM_SCRIPT "" CACHE FILEPATH "Guion de mando y capturas (src/dc_script.c), para pruebas")
+if(NOT IJIM_SCRIPT STREQUAL "")
+  target_sources(base PRIVATE src/dc_script.c)
+  target_compile_definitions(base PRIVATE "IJIM_SCRIPT_FILE=\"${IJIM_SCRIPT}\"")
 endif()
 option(IJIM_PROF "Perfil por muestreo cada 10 s (tools/perfil.py)" OFF)
 if(IJIM_PROF)

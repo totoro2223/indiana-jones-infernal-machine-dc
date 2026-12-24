@@ -335,11 +335,24 @@ static uint32_t spread(uint32_t v) /* intercala ceros entre los bits */
 int dc_tex_runtime(const DcTile *t, const DcTile *alpha, DcTex *out)
 {
     static uint32_t row[1024], arow[1024];
-    uint32_t h = hash_tile(0x1234, t), bin;
+    uint32_t h, bin;
     struct Rt *set, *r, *v;
     int us, vs, pw, ph, x, y, sq;
     volatile uint16_t *dst;
+    /* La misma textura se pide muchas veces por cuadro y la RAM no cambia mientras se recorre la lista:
+     * la huella se calcula una vez por cuadro. */
+    static struct { DcTile t, a; uint32_t frame; DcTex out; } memo[16];
+    DcTile none;
+    int k = ((uint32_t)t->texels >> 4 ^ (uint32_t)t->pal >> 4 ^ t->w) & 15;
+    memset(&none, 0, sizeof none);
+    if (memo[k].frame == g_frame && !memcmp(&memo[k].t, t, sizeof *t)
+        && !memcmp(&memo[k].a, alpha ? alpha : &none, sizeof none)) {
+        *out = memo[k].out;
+        return 1;
+    }
+#define KEEP(tex) (memo[k].t = *t, memo[k].a = alpha ? *alpha : none, memo[k].frame = g_frame, memo[k].out = (tex))
 
+    h = hash_tile(0x1234, t);
     if (alpha) h = hash_tile(h, alpha);
     if (!h) h = 1;
     set = g_rt[h % SETS];
@@ -347,6 +360,7 @@ int dc_tex_runtime(const DcTile *t, const DcTile *alpha, DcTex *out)
         if (r->hash == h) {
             r->frame = g_frame;
             *out = r->t;
+            KEEP(r->t);
             return 1;
         }
     us = log2sz(t->w); vs = log2sz(t->h);
@@ -395,5 +409,7 @@ int dc_tex_runtime(const DcTile *t, const DcTile *alpha, DcTex *out)
     v->t.su = 1.0f / pw;
     v->t.sv = 1.0f / ph;
     *out = v->t;
+    KEEP(v->t);
     return 1;
+#undef KEEP
 }

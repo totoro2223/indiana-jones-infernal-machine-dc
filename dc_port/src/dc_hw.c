@@ -6,6 +6,7 @@
 #include "dc_data.h"
 #include "dc_gfx.h"
 #include "dc_os.h"
+#include "dc_script.h"
 #include "dc_shadow.h"
 #include "dc_ui.h"
 #include "pc_worldsnap.h"
@@ -180,11 +181,7 @@ extern int32_t scene_mode_progress_latch; /* 0 jugando, 1 y 2 menu de pausa */
 typedef struct { uint16_t type; uint8_t status, err; } PadStatus;
 typedef struct { uint16_t button; int8_t x, y; uint8_t err, pad; } PadData;
 
-static cont_state_t *pad_state(int port)
-{
-    maple_device_t *d = maple_enum_type(port, MAPLE_FUNC_CONTROLLER);
-    return d ? maple_dev_status(d) : NULL;
-}
+#define pad_state(port) dc_pad(port)
 
 static uint16_t pad_buttons(const cont_state_t *s)
 {

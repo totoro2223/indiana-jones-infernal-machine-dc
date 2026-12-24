@@ -30,7 +30,7 @@ import zlib
 import n64fs
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-GCC = pathlib.Path(r'D:\DreamSDK\mingw64\bin\gcc.exe')
+GCC = pathlib.Path(os.environ.get('HOST_GCC', r'D:\DreamSDK\mingw64\bin\gcc.exe'))
 NIVELES = [f'level/l{i:02}/' for i in range(17)]
 RAIZ, TOC = 0x20, 0x60
 # Leidos a trozos y uniformes: una sola lectura del archivo entero equivale a todas (1 = rom_block_read_wait)

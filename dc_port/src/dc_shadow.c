@@ -1,4 +1,6 @@
 #include "dc_shadow.h"
+#include "dc_geom.h"
+#include <arch/cache.h>
 #include <dc/fmath.h>
 #include <dc/matrix.h>
 #include <dc/pvr.h>
@@ -224,18 +226,10 @@ static void load(int c)
 
 static void verts(int c, const DcVtx *v)
 {
-    uint32_t all = 63;
-    int i;
+    const float p[5] = { cast[c].dist, cast[c].dist * (1 / 3.0f), cast[c].fade, BEHIND, 0.5f };
     load(c);
-    for (i = 0; i < 32; i++) {
-        float x = v[i].x, y = v[i].y, z = v[i].w, w = 1;
-        mat_trans_nodiv(x, y, z, w);
-        sv[c][i].u = x; sv[c][i].v = y; sv[c][i].d = z;
-        open_up(&cast[c], &sv[c][i]);
-        all &= sv[c][i].out;
-    }
     done |= 1u << c;
-    if (!all) hit |= 1u << c;
+    if (!dc_shadow_xform((float (*)[8])sv[c], v, p)) hit |= 1u << c;
 }
 
 void dc_shadow_dirty(void) { done = 0; }
@@ -244,22 +238,10 @@ void dc_shadow_dirty(void) { done = 0; }
 static int far_off(int c, const DcVtx *v)
 {
     const struct Caster *k = &cast[c];
-    float h = 0.5f * (1 + k->fade * k->idist), lo = 0.5f - h, hi = 0.5f + h, f = k->fade;
-    uint32_t all = 63;
-    int i;
+    float h = 0.5f * (1 + k->fade * k->idist);
+    const float p[4] = { 0.5f - h, 0.5f + h, BEHIND, k->fade };
     load(c);
-    for (i = 0; i < 32; i++) {
-        float x = v[i].x, y = v[i].y, z = v[i].w, w = 1;
-        mat_trans_nodiv(x, y, z, w);
-        if (x >= lo) { all &= ~1u; if (x <= hi) all &= ~2u; }
-        else all &= ~2u;
-        if (y >= lo) { all &= ~4u; if (y <= hi) all &= ~8u; }
-        else all &= ~8u;
-        if (z >= BEHIND) { all &= ~16u; if (z <= f) all &= ~32u; }
-        else all &= ~32u;
-        if (!all) return 0;
-    }
-    return 1;
+    return dc_shadow_far(v, p);
 }
 
 int dc_shadow_batch(const DcVtx *v)
@@ -274,37 +256,32 @@ int dc_shadow_batch(const DcVtx *v)
 /* Silueta: cada fila que toca el triangulo, de borde a borde. Coordenadas en 1/65536 de punto. */
 static void fill(struct Caster *c, const float (*e)[2])
 {
-    static int lft[N], rgt[N];
+    static int32_t lr[N][2]; /* por fila: borde izquierdo y derecho */
     float top = e[0][1], bot = top;
     int i, y, a, b;
     for (i = 1; i < 3; i++) { if (e[i][1] < top) top = e[i][1]; if (e[i][1] > bot) bot = e[i][1]; }
     a = (int)top; b = (int)bot;
-    for (y = a; y <= b; y++) { lft[y] = N << 16; rgt[y] = 0; }
-#define SPAN(y, p, q) do { int p_ = (p), q_ = (q), t_; if (p_ > q_) { t_ = p_; p_ = q_; q_ = t_; } \
-        if (p_ < lft[y]) lft[y] = p_; if (q_ > rgt[y]) rgt[y] = q_; } while (0)
+    for (y = a; y <= b; y++) { lr[y][0] = N << 16; lr[y][1] = 0; }
     for (i = 0; i < 3; i++) {
         const float *p = e[i], *q = e[i == 2 ? 0 : i + 1], *t;
-        int y1, x, k;
+        int y1, x, end, l, r;
         if (p[1] > q[1]) { t = p; p = q; q = t; }
         y = (int)p[1]; y1 = (int)q[1];
         x = (int)(p[0] * 65536);
         if (y < y1) {
             float f = (q[0] - p[0]) / (q[1] - p[1]);
-            int n = (int)((p[0] + (y + 1 - p[1]) * f) * 65536);
-            k = (int)(f * 65536);
-            for (;; n += k) { SPAN(y, x, n); x = n; if (++y >= y1) break; }
+            int n = (int)((p[0] + (y + 1 - p[1]) * f) * 65536), k = (int)(f * 65536);
+            dc_span_edge(&lr[y], x, n, k, y1 - y);
+            x = n + (y1 - y - 1) * k;
         }
-        SPAN(y1, x, (int)(q[0] * 65536));
+        end = (int)(q[0] * 65536);
+        l = x < end ? x : end; r = x < end ? end : x;
+        if (l < lr[y1][0]) lr[y1][0] = l;
+        if (r > lr[y1][1]) lr[y1][1] = r;
     }
-#undef SPAN
     if (a < 1) a = 1;
     if (b > N - 2) b = N - 2;
-    for (y = a; y <= b; y++) {
-        int l = lft[y] >> 16, r = rgt[y] >> 16;
-        if (l < 1) l = 1;
-        if (r > N - 2) r = N - 2;
-        if (r >= l) c->row[y] |= (~0ull >> (63 - (r - l))) << l;
-    }
+    if (b >= a) dc_span_or((uint32_t (*)[2])&c->row[a], (const int32_t (*)[2])&lr[a], b - a + 1, N - 2);
     c->used = 1;
 }
 
@@ -321,6 +298,7 @@ static inline void put(const struct Caster *c, float x, float y, float z, const 
     V *o = &cells[ncells++];
     float a = 1 - s->d * c->ifade;
     a = a <= 0 ? 0 : a >= 1 ? str : a * str;
+    dcache_alloc_block(o, 0); /* movca.l: la linea se escribe entera, no hace falta traerla de RAM */
     o->cmd = last ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
     o->x = x; o->y = y; o->z = z * BIAS; o->u = s->pu; o->v = s->pv; o->argb = (uint32_t)(int)(a * 255) << 24; o->oargb = 0;
 }

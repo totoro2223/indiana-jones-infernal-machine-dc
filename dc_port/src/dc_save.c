@@ -1,5 +1,7 @@
 #include "dc_save.h"
+#include "dc_script.h"
 
+#include <arch/timer.h>
 #include <dc/maple.h>
 #include <dc/maple/controller.h>
 #include <dc/vmu_fb.h>
@@ -327,8 +329,7 @@ void dc_next_level(void);
 void dc_save_poll(void)
 {
     static uint32_t was;
-    maple_device_t *dev = maple_enum_type(0, MAPLE_FUNC_CONTROLLER);
-    cont_state_t *st = dev ? maple_dev_status(dev) : NULL;
+    cont_state_t *st = dc_pad(0);
     uint32_t now = 0, hit;
     char err[96] = "";
     int rc = 0;
@@ -352,7 +353,7 @@ void dc_save_poll(void)
 /* Avisos de pc_worldsnap.c */
 void pc_savestate_post_result(int is_error, const char *msg)
 {
-    printf("[quick] %s%s\n", is_error ? "error: " : "", msg);
+    printf("[quick] %lu ms: %s%s\n", (unsigned long)timer_ms_gettime64(), is_error ? "error: " : "", msg);
     dc_ui_notice(!is_error ? (strncmp(msg, "Saved", 5) ? "QUICK LOAD OK" : "QUICK SAVE OK")
                  : pc_worldsnap_in_gameplay() ? "QUICK SAVE/LOAD FAILED" : "ONLY WHILE PLAYING");
     if (is_error)

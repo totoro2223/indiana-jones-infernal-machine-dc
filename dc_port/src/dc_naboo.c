@@ -63,6 +63,7 @@ static struct Tile { uint8_t fmt, siz, pal, cms, cmt, masks, maskt, shs, sht; ui
 static uint32_t timg, cc0, cc1, prim, env, fogc, blendc, fillc, primz, primlod, cimg;
 static int cur_tile;
 static float sc_x0, sc_y0, sc_x1, sc_y1; /* tijera, en pixeles del juego */
+int dc_gfx_w = 640, dc_gfx_h = 480;
 static float RX, RY;                     /* pixeles del juego -> 640x480 */
 
 /* --- salida ------------------------------------------------------------------------ */
@@ -543,11 +544,11 @@ static PIECE void header(int l, const Mode *m, int textured, int off, const DcTe
     struct Out *o = &out[l];
     uint32_t h[4], clip = 0, *w;
     int src = PVR_BLEND_ONE, dst = PVR_BLEND_ZERO;
-    if (m->clip && (sc_x0 > 0 || sc_y0 > 0 || sc_x1 * RX < 639.5f || sc_y1 * RY < 479.5f)) {
+    if (m->clip && (sc_x0 > 0 || sc_y0 > 0 || sc_x1 * RX < dc_gfx_w - 0.5f || sc_y1 * RY < dc_gfx_h - 0.5f)) {
         int x0 = (int)(sc_x0 * RX) >> 5, y0 = (int)(sc_y0 * RY) >> 5;
         /* hacia fuera, salvo que sobren menos de 3 pixeles: si no, la escena asoma en la banda negra */
         int x1 = ((int)(sc_x1 * RX + 29) >> 5) - 1, y1 = ((int)(sc_y1 * RY + 29) >> 5) - 1;
-        if (x1 > 19) x1 = 19;
+        if (x1 > dc_gfx_w / 32 - 1) x1 = dc_gfx_w / 32 - 1;
         if (y1 > 14) y1 = 14;
         if (x1 < x0) x1 = x0;
         if (y1 < y0) y1 = y0;
@@ -572,7 +573,7 @@ static PIECE void header(int l, const Mode *m, int textured, int off, const DcTe
         h[2] |= noalpha << 19 | (l == L_OP ? PVR_TXRENV_MODULATE : PVR_TXRENV_MODULATEALPHA) << 6
               | t->wrap
               | ((om_h >> 12 & 3) ? PVR_FILTER_BILINEAR : PVR_FILTER_NEAREST) << 13
-              | 4 << 8 | t->us << 3 | t->vs;
+              | (dc_gfx_low ? 1 : 4) << 8 | t->us << 3 | t->vs;
         h[3] = t->mode3;
     }
     if (clip && clip != o->clip) {
@@ -734,7 +735,7 @@ static int offscreen(const CV *p, int n)
 {
     int i, a = 15;
     for (i = 0; i < n; i++)
-        a &= (p[i].x < 0) | (p[i].x > 640 * p[i].w) << 1 | (p[i].y < 0) << 2 | (p[i].y > 480 * p[i].w) << 3;
+        a &= (p[i].x < 0) | (p[i].x > dc_gfx_w * p[i].w) << 1 | (p[i].y < 0) << 2 | (p[i].y > dc_gfx_h * p[i].w) << 3;
     return a;
 }
 
@@ -864,14 +865,13 @@ again:
             else sh_->argb = shade(&c1, lit[ci_ >> 2], fog ? fog_at((q)->nd, (q)->iw) : 0, &sh_->oargb); \
         } \
         o = (V *)(((uint32_t)o + step) ^ flip); \
-        o->cmd = (c0); \
-        o->x = (q)->sx; o->y = (q)->sy; o->z = (q)->iw * mk; \
-        if (tex) { \
-            uint32_t st_ = (st); \
-            o->u = (int16_t)(st_ >> 16) * su + ou; \
-            o->v = (int16_t)st_ * sv + ov; \
+        if (!flip) dcache_alloc_block(o, 0); /* movca.l; el opaco va por las colas */ \
+        if (tex) dc_vertex(o, (q), sh_, (st), mk, su, ou, sv, ov, (c0)); \
+        else { \
+            o->cmd = (c0); \
+            o->x = (q)->sx; o->y = (q)->sy; o->z = (q)->iw * mk; \
+            o->argb = sh_->argb; o->oargb = sh_->oargb; \
         } \
-        o->argb = sh_->argb; o->oargb = sh_->oargb; \
         sq_flush(o); \
     } while (0)
     for (;;) {
@@ -1431,16 +1431,19 @@ static PIECE void particles(const uint32_t *p)
                     uint32_t *h = (uint32_t *)vnext(pt.l);
                     const uint32_t *w = out[pt.l].hdr;
                     spr = c; any = 1;
+                    if (pt.l != L_OP) dcache_alloc_block(h, 0); /* movca.l; el opaco va por las colas */
                     h[0] = (w[0] & ~2u) | 0x20000001u; h[1] = w[1]; h[2] = w[2]; h[3] = w[3];
                     h[4] = c; h[5] = pt.off; h[6] = h[7] = 0;
                     vdone(pt.l, (V *)h);
                 }
                 d = (float *)vnext(pt.l);
+                if (pt.l != L_OP) dcache_alloc_block(d, 0);
                 *(uint32_t *)d = PVR_CMD_VERTEX_EOL;
                 d[3] = d[6] = iw *= zk;
                 d[1] = x - ox; d[2] = d[5] = y - oy;
                 d[4] = d[7] = x + ox;
                 vdone(pt.l, (V *)d); d = (float *)vnext(pt.l);
+                if (pt.l != L_OP) dcache_alloc_block(d, 0);
                 d[0] = y + oy; d[1] = iw; d[2] = x - ox; d[3] = y + oy;
                 d[4] = 0; ((uint32_t *)d)[5] = uva; ((uint32_t *)d)[6] = uvb; ((uint32_t *)d)[7] = uvc;
                 vdone(pt.l, (V *)d);
@@ -1474,6 +1477,13 @@ static PIECE void particle_step(const uint32_t *p)
     if (!(live = D32(0xC10))) return;
     dma(0x170, 256, p[2]);
     part_clock += 137;
+    /* Lo que no cambia de una particula a otra, fuera del bucle: las tablas de velocidad activas. */
+    struct { uint16_t base; uint8_t mode, k; } tab[2]; /* mode: 0 la propia, 1 por edad, 2 la que diga */
+    int nt = 0;
+    for (int k = 0; k < 2; k++)
+        if (M & (k ? 0x1C00 : 0x380))
+            tab[nt++] = (typeof(tab[0])){ k ? 0x480 : 0x380, M & (k ? 0x1000 : 0x200) ? 0 : M & (k ? 0x400 : 0x80) ? 1 : 2, k };
+    const int32_t vx = (int16_t)(p[4] >> 16), vy = (int16_t)p[4], vz = (int16_t)(p[5] >> 16);
     for (i = 0; i < 32; i++) {
         int16_t *v = DP16(0x170 + i * 8);
         uint16_t *li = (uint16_t *)DP16(0xB00 + i * 8);
@@ -1500,18 +1510,17 @@ static PIECE void particle_step(const uint32_t *p)
                 } else { dead |= 1u << i; end = 1; break; }
             }
         if (end) continue;
-        X = ((uint32_t)(uint16_t)v[0] << 12) + (int16_t)(p[4] >> 16) * (int32_t)dt;
-        Y = ((uint32_t)(uint16_t)v[1] << 12) + (int16_t)p[4] * (int32_t)dt;
-        Z = ((uint32_t)(uint16_t)v[2] << 12) + (int16_t)(p[5] >> 16) * (int32_t)dt;
-        for (int k = 0; k < 2; k++) { /* tablas de velocidad de 0x380 y 0x480 */
-            uint32_t all = k ? 0x1C00 : 0x380, own = k ? 0x1000 : 0x200, age = k ? 0x400 : 0x80;
-            const int16_t *t;
-            if (!(M & all)) continue;
-            off = M & own ? i * 8 : M & age ? (F >> 4 & 0xF8) : (uint32_t)lb[4 + k] << 3;
-            if ((k ? 0x480 : 0x380) + off + 6 > 0x1000) continue;
-            t = DP16((k ? 0x480 : 0x380) + off);
-            X += t[0] * (int32_t)dt; Y += t[1] * (int32_t)dt; Z += t[2] * (int32_t)dt;
+        /* v += dt * (velocidad comun + tablas): sumar antes y multiplicar una vez da lo mismo (modulo 2^32) */
+        int32_t sx = vx, sy = vy, sz = vz;
+        for (int j = 0; j < nt; j++) {
+            off = tab[j].mode == 0 ? i * 8 : tab[j].mode == 1 ? (F >> 4 & 0xF8) : (uint32_t)lb[4 + tab[j].k] << 3;
+            if (tab[j].base + off + 6 > 0x1000) continue;
+            const int16_t *t = DP16(tab[j].base + off);
+            sx += t[0]; sy += t[1]; sz += t[2];
         }
+        X = ((uint32_t)(uint16_t)v[0] << 12) + (uint32_t)sx * dt;
+        Y = ((uint32_t)(uint16_t)v[1] << 12) + (uint32_t)sy * dt;
+        Z = ((uint32_t)(uint16_t)v[2] << 12) + (uint32_t)sz * dt;
         v[0] = X >> 12; v[1] = Y >> 12; v[2] = Z >> 12;
         if (M & 8) { /* caja que se repite */
             const int16_t *bx = DP16(0xC00);
@@ -1660,6 +1669,18 @@ void dc_gfx_init(void)
 }
 
 volatile uint32_t dc_gfx_frames;
+int dc_gfx_low;
+
+/* 320x240 sin rehacer el PVR: la imagen ocupa la esquina del mismo bufer y la salida de video lee solo eso. */
+static void resize(void)
+{
+    extern float dc_xform_lim[2];
+    pvr_wait_render_done();
+    dc_gfx_w = dc_gfx_low ? 320 : 640; dc_gfx_h = dc_gfx_low ? 240 : 480;
+    dc_xform_lim[0] = dc_gfx_w; dc_xform_lim[1] = dc_gfx_h;
+    vid_set_mode(dc_gfx_low ? DM_320x240 : DM_640x480, PM_RGB565);
+    if (dc_gfx_low) PVR_SET(PVR_FB_SIZE, (PVR_GET(PVR_FB_SIZE) & 0xFFFFF) | (640 * 2 / 4 - 320 * 2 / 4 + 1) << 20);
+}
 uint32_t dc_gfx_us;
 int dc_cut_skip; /* mode5_render_pump: se esta saltando una escena */
 void dc_gfx_submit(uint32_t dl)
@@ -1683,9 +1704,10 @@ void dc_gfx_submit(uint32_t dl)
     geom = om_h = om_l = 0;
     ntload = 0; cur_tile = 0; mat_cur = NULL; tiles_stale = 0;
     xm_which = 0; dirty = DIRTY_COEF | DIRTY_TEX; mode_dirty = 1;
-    RX = 640.0f / (coldtbl_ptr[0] > 0 ? coldtbl_ptr[0] : 320);
-    RY = 480.0f / (coldtbl_ptr[1] > 0 ? coldtbl_ptr[1] : 240);
-    sc_x0 = sc_y0 = 0; sc_x1 = 640 / RX; sc_y1 = 480 / RY;
+    if (dc_gfx_w != (dc_gfx_low ? 320 : 640)) resize();
+    RX = (float)dc_gfx_w / (coldtbl_ptr[0] > 0 ? coldtbl_ptr[0] : 320);
+    RY = (float)dc_gfx_h / (coldtbl_ptr[1] > 0 ? coldtbl_ptr[1] : 240);
+    sc_x0 = sc_y0 = 0; sc_x1 = dc_gfx_w / RX; sc_y1 = dc_gfx_h / RY;
     z_epoch = 1; z_2d = 1; seen3d = 0;
     for (i = 0; i < L_N; i++) { out[i].n = 0; out[i].hdr[0] = 0; out[i].clip = 0; }
 
@@ -1736,9 +1758,9 @@ void dc_gfx_snapshot(uint16_t *dst, int w, int h)
     vid_waitvbl();
     fb = (const volatile uint16_t *)(PVR_RAM_BASE | (PVR_GET(PVR_FB_ADDR) & 0x7FFFFF));
     for (int y = 0; y < h; y++) {
-        const volatile uint16_t *s = fb + (y * 480 / h) * 640;
+        const volatile uint16_t *s = fb + (y * dc_gfx_h / h) * 640;
         for (int x = 0; x < w; x++) {
-            uint16_t v = s[x * 640 / w];
+            uint16_t v = s[x * dc_gfx_w / w];
             *dst++ = (v & 0xFFC0) | (v & 0x1F) << 1 | 1;
         }
     }

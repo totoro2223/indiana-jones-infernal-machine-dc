@@ -64,6 +64,8 @@ _dc_vtx_xform:
     rts
     nop
     .balign 4
+    .globl _dc_xform_lim        ! ancho y alto de la imagen (dc_naboo.c)
+_dc_xform_lim:
 xform_lim:
     .float  640, 480, 1e-4
 
@@ -229,3 +231,205 @@ _dc_copy8:
     add     #8,r4
 4:  rts
     fschg
+
+! void dc_span_edge(int32_t (*lr)[2], int32_t x, int32_t n, int32_t k, int rows)   rows >= 1
+! Bordes de la silueta (dc_shadow.c): por fila, lr = {minimo, maximo} de (x, n); luego x = n, n += k.
+    .balign 32
+    .globl _dc_span_edge
+_dc_span_edge:
+    mov.l   @r15,r3             ! filas
+1:  cmp/gt  r6,r5
+    bt/s    2f
+    mov     r5,r0               ! x > n: al reves
+    mov     r6,r1               ! x <= n
+    bra     3f
+    nop
+2:  mov     r6,r0
+    mov     r5,r1
+3:  mov.l   @r4,r2
+    cmp/gt  r0,r2
+    bf      4f
+    mov.l   r0,@r4
+4:  mov.l   @(4,r4),r2
+    cmp/gt  r2,r1
+    bf      5f
+    mov.l   r1,@(4,r4)
+5:  mov     r6,r5
+    add     r7,r6
+    dt      r3
+    bf/s    1b
+    add     #8,r4
+    rts
+    nop
+
+! void dc_span_or(uint32_t (*row)[2], const int32_t (*lr)[2], int rows, int max)   rows >= 1
+! Enciende en cada fila de 64 bits los puntos [lr0 >> 16, lr1 >> 16] recortados a [1, max].
+    .balign 32
+    .globl _dc_span_or
+_dc_span_or:
+1:  mov.l   @r5+,r0             ! l
+    mov.l   @r5+,r1             ! r
+    shlr16  r0
+    exts.w  r0,r0
+    shlr16  r1
+    exts.w  r1,r1
+    mov     #1,r2
+    cmp/ge  r2,r0
+    bt      2f
+    mov     r2,r0
+2:  cmp/gt  r7,r1
+    bf      3f
+    mov     r7,r1
+3:  cmp/ge  r0,r1
+    bf      7f                  ! fila vacia
+    mov     #-1,r2
+    shld    r0,r2               ! desde l (mod 32)
+    mov     r1,r3
+    mov     #31,r0
+    and     r0,r3
+    add     #-31,r3
+    mov     #-1,r0
+    shld    r3,r0               ! hasta r (mod 32)
+    mov     #32,r3
+    tst     r3,r1
+    bf      5f
+    mov.l   @r4,r3              ! las dos puntas en la palabra baja
+    and     r0,r2
+    or      r2,r3
+    bra     7f
+    mov.l   r3,@r4
+5:  mov     r5,r1
+    add     #-8,r1
+    mov.l   @r1,r1              ! l otra vez, sin recortar: negativo es < 32
+    shlr16  r1
+    exts.w  r1,r1
+    mov     #32,r3
+    cmp/ge  r3,r1
+    bt      6f
+    mov.l   @r4,r3              ! cruza de la baja a la alta
+    or      r2,r3
+    mov.l   r3,@r4
+    mov.l   @(4,r4),r3
+    or      r0,r3
+    bra     7f
+    mov.l   r3,@(4,r4)
+6:  mov.l   @(4,r4),r3          ! las dos en la alta
+    and     r0,r2
+    or      r2,r3
+    mov.l   r3,@(4,r4)
+7:  dt      r6
+    bf/s    1b
+    add     #8,r4
+    rts
+    nop
+
+! uint32_t dc_shadow_xform(float (*out)[8], const DcVtx *v, const float p[5])   p = dist, dist/3, fade, BEHIND, 0.5
+! Los 32 vertices a la caja de la luz (XMTRX) y abiertos desde ella; devuelve el AND de las marcas.
+    .balign 32
+    .globl _dc_shadow_xform
+_dc_shadow_xform:
+    fmov.s  @r6+,fr4            ! dist
+    fmov.s  @r6+,fr5            ! dist / 3
+    fmov.s  @r6+,fr6            ! fade
+    fmov.s  @r6+,fr7            ! BEHIND
+    fmov.s  @r6,fr8             ! 0.5
+    mov     #32,r7
+    mov     #63,r2
+    mov     r4,r1
+    add     #24,r4
+1:  fmov.s  @r5+,fr0
+    fmov.s  @r5+,fr1
+    add     #4,r5
+    fmov.s  @r5+,fr2            ! w
+    add     #16,r5
+    pref    @r5
+    fldi1   fr3
+    ftrv    xmtrx,fv0           ! u, v, d
+    fmov    fr4,fr9
+    fadd    fr2,fr9             ! dist + d
+    fcmp/gt fr5,fr9
+    bt      2f
+    fmov    fr5,fr9
+2:  fsrra   fr9
+    fmov    fr4,fr10
+    fmul    fr9,fr10
+    fmul    fr9,fr10            ! k
+    fmov    fr0,fr11
+    fsub    fr8,fr11
+    fmul    fr10,fr11
+    fadd    fr8,fr11            ! pu
+    fmov    fr1,fr9
+    fsub    fr8,fr9
+    fmul    fr10,fr9
+    fadd    fr8,fr9             ! pv
+    mov     #0,r3
+    fcmp/gt fr6,fr2             ! d > fade
+    rotcl   r3
+    fcmp/gt fr2,fr7             ! d < BEHIND
+    rotcl   r3
+    fldi1   fr10
+    fcmp/gt fr10,fr9            ! pv > 1
+    rotcl   r3
+    fldi0   fr3
+    fcmp/gt fr9,fr3             ! pv < 0
+    rotcl   r3
+    fcmp/gt fr10,fr11           ! pu > 1
+    rotcl   r3
+    fcmp/gt fr11,fr3            ! pu < 0
+    rotcl   r3
+    movca.l r0,@r1              ! la linea de 32 bytes se escribe aqui: no leerla de RAM
+    fmov.s  fr9,@-r4
+    fmov.s  fr11,@-r4
+    mov.l   r3,@-r4
+    fmov.s  fr2,@-r4
+    fmov.s  fr1,@-r4
+    fmov.s  fr0,@-r4
+    and     r3,r2
+    add     #32,r1
+    dt      r7
+    bf/s    1b
+    add     #56,r4
+    rts
+    mov     r2,r0
+
+! int dc_shadow_far(const DcVtx *v, const float p[4])   p = lo, hi, BEHIND, fade
+! 1 si los 32 vertices (XMTRX) quedan del mismo lado fuera de la caja; sale en cuanto no.
+    .balign 32
+    .globl _dc_shadow_far
+_dc_shadow_far:
+    fmov.s  @r5+,fr4            ! lo
+    fmov.s  @r5+,fr5            ! hi
+    fmov.s  @r5+,fr6            ! BEHIND
+    fmov.s  @r5,fr7             ! fade
+    mov     #32,r7
+    mov     #63,r2
+1:  fmov.s  @r4+,fr0
+    fmov.s  @r4+,fr1
+    add     #4,r4
+    fmov.s  @r4+,fr2
+    add     #16,r4
+    pref    @r4
+    fldi1   fr3
+    ftrv    xmtrx,fv0
+    mov     #0,r3
+    fcmp/gt fr7,fr2             ! d > fade
+    rotcl   r3
+    fcmp/gt fr2,fr6             ! d < BEHIND
+    rotcl   r3
+    fcmp/gt fr5,fr1             ! y > hi
+    rotcl   r3
+    fcmp/gt fr1,fr4             ! y < lo
+    rotcl   r3
+    fcmp/gt fr5,fr0             ! x > hi
+    rotcl   r3
+    fcmp/gt fr0,fr4             ! x < lo
+    rotcl   r3
+    and     r3,r2
+    tst     r2,r2
+    bt      3f
+    dt      r7
+    bf      1b
+    rts
+    mov     #1,r0
+3:  rts
+    mov     #0,r0
