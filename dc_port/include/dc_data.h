@@ -18,6 +18,9 @@ void dc_data_start(void);
 /* Trae el nivel que contiene ese punto de CART.BIN, sin bloquear: insistir hasta que
  * dc_cart lo tenga. 0 = no va en el disco tal cual (texeles, muestras y voces). */
 int dc_data_want(uint32_t off);
+/* Con dc_peek != 0, el tramo de un nivel va directo del disco a dst: 1 listo, 0 insistir, -1 no le toca. */
+extern int dc_peek;
+int dc_data_peek(uint32_t off, uint32_t len, void *dst);
 void dc_data_refeed(void);       /* el sonido solto las muestras del nivel: entregarlas otra vez */
 void dc_data_poll(void);         /* desde el hilo del juego: entrega texturas y muestras */
 

@@ -424,6 +424,46 @@ int dc_data_want(uint32_t off)
     return 1;
 }
 
+/* "Select Level" mira 10 bytes de cada uno de los 17 niveles (92_niveles.patch): con dc_peek se lee del paquete solo
+ * el tramo pedido, sin cambiar de nivel (cargarlos enteros eran 22 s). Las lecturas llegan de una en una. */
+int dc_peek;
+
+int dc_data_peek(uint32_t off, uint32_t len, void *dst)
+{
+    static DcRead r;
+    static uint32_t head[8] __attribute__((aligned(32)));
+    static uint8_t *buf;
+    static char file[8];
+    static int state;
+    int n = dc_peek ? level_of(off) : -1;
+    if (n < 0)
+        return -1;
+    if (!state) { /* la cabecera dice donde esta el tramo: h[2] en CART.BIN, h[4] en el archivo */
+        snprintf(file, sizeof file, "L%02d.PAK", n);
+        r = (DcRead){ .file = file, .len = sizeof head, .dst = head, .urgent = 1 };
+        dc_read_async(&r);
+        state = 1;
+    }
+    if (!r.done)
+        return 0;
+    if (r.done < 0) {
+        dc_read_async(&r);
+        return 0;
+    }
+    if (state == 1) {
+        if (!(buf = memalign(32, PAD32(len))))
+            arch_panic("sin memoria para mirar un nivel");
+        r = (DcRead){ .file = file, .off = head[4] + (off - head[2]), .len = len, .dst = buf, .urgent = 1 };
+        dc_read_async(&r);
+        state = 2;
+        return 0;
+    }
+    memcpy(dst, buf, len);
+    free(buf);
+    state = 0;
+    return 1;
+}
+
 static int g_refeed;
 void dc_data_refeed(void) { g_refeed = 1; }
 

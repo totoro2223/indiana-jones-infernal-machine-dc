@@ -1,0 +1,26 @@
+--- a/overlay/ui/level_select_screen.c
++++ b/overlay/ui/level_select_screen.c
+@@ -552,6 +552,12 @@ void level_select_detail_panel_init(LevelSelectPanelCtx *pPanelCtx, s32 texmatLi
+ 
+     i = 0;
+     rec = &pPanelCtx->panel_obj_u.obj_rec_c4;
++    extern int dc_peek; /* DC: solo se miran 10 bytes de cada nivel, y una vez */
++    static u8 icons[0x11][0xA], seen;
++    if (seen) {
++        c_memcpy(pPanelCtx->tex_idx_map, icons, sizeof icons);
++    } else {
++    dc_peek = 1;
+     do {
+         void *res;
+         sprintf(buf, g_level_sel_wrld_path_fmt, i);
+@@ -564,6 +570,10 @@ void level_select_detail_panel_init(LevelSelectPanelCtx *pPanelCtx, s32 texmatLi
+         }
+         i++;
+     } while (i < 0x11);
++    dc_peek = 0;
++    c_memcpy(icons, pPanelCtx->tex_idx_map, sizeof icons);
++    seen = 1;
++    }
+ 
+     rec->count = 0xA;
+     rec->h = 1;

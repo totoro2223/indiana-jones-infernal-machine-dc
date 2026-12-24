@@ -296,7 +296,7 @@ Saltos (`91_saltar.patch`): START o A en aviso legal, logos, periódico y mapa; 
 Visto en el nivel 0 y desde el arranque; faltan por ver el mapa entre niveles y las escenas de los demás niveles.
 Vista más pesada del nivel 0 en Flycast: 23,6 ms de trabajo por cuadro (antes 26,5). Meta: 19,6 para 30 fps en consola.
 Interpolar entre pasos de lógica: aplazado. La lógica pura es 2-3 ms; el dibujo, la mayor parte.
-Cancelado por el usuario: recorrido de los 17 niveles y prueba estricta de MMU.
+Recorrido de los 17 niveles y prueba estricta de MMU: hechos el 24/12/2026 (5.7).
 
 **Modo N64 original:** hecho (menú de imagen, `MODE` = `ORIGINAL N64`, 320x240). Probado en el nivel 0 y
 en el inventario. Sin comparar con una N64: filtro de texturas, mezclas, niebla y bordes.
@@ -346,6 +346,24 @@ La meta de consola (19,6) pide ASM en esas rutinas.
 **Pendiente:** pantalla negra al saltar la escena (no reproducida); terminar un nivel y pasar al siguiente;
 borrar partida, créditos y tesoros (hacen falta niveles terminados); vibración, sonido de oído, vehículos,
 jefes, DreamShell y consola real.
+
+### 5.7 MMU estricta (24/12/2026)
+**El Flycast normal no activa la MMU completa con KallistiOS** (solo con Windows CE): ahí `IJIM_STRICT`
+no comprueba nada. Sirve el `G:\FlycastSrc\build-gdb` (lleva el cambio de `mmu.cpp`) con
+`Dynarec.Enabled=yes`; verificado con una lectura de la dirección 0, que cierra el emulador con
+"SH4 exception". En intérprete va lento y el guion de menús se queda en "Are you sure?" (también sin MMU).
+`G:\FlycastStrictMMU` (con caché emulada) no llega a leer el disco.
+
+**Sin fallos:** menús y partida nueva hasta el nivel 0; 5 demos (11, 3, 7, 12 y 5); los 17 niveles entrando
+directo, saltando la escena, andando y con dos capturas cada uno.
+
+**"Select Level" tardaba 22 s (corregido):** la pantalla lee 10 bytes de cada uno de los 17 niveles y aquí
+cada lectura cargaba el nivel entero (los dos avisos de "sin cuadros" del nivel 9 eran eso). Ahora lee del
+paquete solo ese tramo (`dc_peek`, `patches/92_niveles.patch`) y lo recuerda: 0,84 s en Flycast, con las 17
+lecturas idénticas a las de antes.
+
+**No cubierto:** accesos desalineados (falta un Flycast como `FlycastAlign`), recorrer los niveles
+enteros, jefes, vehículos y consola real.
 
 ## 6. Qué se reutiliza
 

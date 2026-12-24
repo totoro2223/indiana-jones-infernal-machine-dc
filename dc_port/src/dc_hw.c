@@ -74,6 +74,9 @@ static int pi_try(const PiRead *p)
         memcpy(p->dst, src, p->size);
         return 1;
     }
+    int peek = dc_data_peek(p->off, p->size, p->dst);
+    if (peek >= 0)
+        return peek;
     if (dc_data_want(p->off))
         return 0;
     /* Texeles, muestras y voces de la ROM: en el disco van convertidos y no pasan por aqui. */
