@@ -46,6 +46,7 @@ typedef struct {
     float su, sv;      /* texeles de N64 -> 0..1 */
     float u0, v0;      /* esquina del rectangulo, si comparte textura */
     uint32_t wrap;     /* bits de espejo y tope del azulejo (dc_naboo.c) */
+    uint8_t seam;      /* 1 S, 2 T: los bordes opuestos no encajan (dc_st.h) */
 } DcTex;
 
 /* Un azulejo del RDP con sus texeles en RAM. */

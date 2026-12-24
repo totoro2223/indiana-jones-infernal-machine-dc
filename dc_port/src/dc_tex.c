@@ -164,6 +164,7 @@ int dc_tex_level(int id, DcTex *out)
     out->us = log2sz(d->w);
     out->vs = log2sz(d->h);
     out->alpha = d->flags & 3;
+    out->seam = d->flags >> 10 & 3;
     out->su = 1.0f / d->nw;
     out->sv = 1.0f / d->nh;
     return 1;

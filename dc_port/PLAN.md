@@ -341,7 +341,8 @@ La meta de consola (19,6) pide ASM en esas rutinas.
 - Nieve a cuadraditos: la textura de la partícula es un disco, pero su paleta no tiene colores transparentes.
 - Hueco en "ST ART": es la forma de las letras.
 - Reverberación: no hace falta; el juego no registra ningún efecto (`sndAddStudioCallback` sin llamadas).
-- Franja oscura del nivel 0: no se vio en las vistas capturadas.
+- Franja oscura del nivel 0: vista el 24/12 (cuña negra en el suelo). Se dibuja en negro (con el fondo en magenta no
+  sale magenta) y sigue sin sombras ni relieve; no se sabe si es del propio nivel.
 
 **Pendiente:** pantalla negra al saltar la escena (no reproducida); terminar un nivel y pasar al siguiente;
 borrar partida, créditos y tesoros (hacen falta niveles terminados); vibración, sonido de oído, vehículos,
@@ -432,3 +433,14 @@ para Windows (Ziggurat64) o un emulador de N64.
 ## 9. Próximo paso
 
 Fase 2: arranque del juego leyendo `COMMON.BIN` y los `.PAK` desde el disco.
+
+### 5.8 Líneas en las uniones de texturas (24/12/2026)
+
+Puntos oscuros donde termina un polígono: la textura se repite y el filtro lee la fila del extremo opuesto (no eran
+rendijas: con el fondo en magenta no asoma, y sin bilineal siguen). `convert_tex.py` marca las texturas cuyos bordes
+opuestos no encajan (bits 10 y 11 de TEX.DIR, 1.590 de 5.073) y `include/dc_st.h` no deja que un polígono que cabe en
+una repetición pase del centro del último texel (estira como mucho un texel). Cuesta 0,6 ms por cuadro en el nivel 0
+(a todas las texturas eran 2,4). Visto en el nivel 4; no cubre polígonos que abarcan varias repeticiones.
+
+El recorte por sala redondeaba a casillas de 32 px perdiendo hasta 3 px por la derecha y abajo; ahora redondea
+hacia fuera. La luz del encendedor solo alcanza a los objetos: el juego (N64) no da luces puntuales a las salas.

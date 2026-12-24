@@ -17,6 +17,7 @@
 
 #include "dc_geom.h"
 #include "dc_gfx.h"
+#include "dc_st.h"
 #include "dc_ui.h"
 #include "dc_shadow.h"
 #include "dc_bump.h"
@@ -293,6 +294,7 @@ static int tile_tex(int n, int alpha_from, DcTex *out, float uv[4])
     int id;
     if (!tile_get(t, &d)) return 0;
     out->u0 = out->v0 = 0;
+    out->seam = 0; /* solo las de nivel (dc_tex_level) */
     if (dc_ui_is_tag((const uint32_t *)d.texels)) {
         const uint32_t *a = alpha_from >= 0 && tile_get(&tiles[alpha_from & 7], &al) ? (const uint32_t *)al.texels : NULL;
         if (!dc_tex_ui((const uint32_t *)d.texels, a && dc_ui_is_tag(a) ? a : NULL, out)) return 0;
@@ -547,7 +549,7 @@ static PIECE void header(int l, const Mode *m, int textured, int off, const DcTe
     if (m->clip && (sc_x0 > 0 || sc_y0 > 0 || sc_x1 * RX < dc_gfx_w - 0.5f || sc_y1 * RY < dc_gfx_h - 0.5f)) {
         int x0 = (int)(sc_x0 * RX) >> 5, y0 = (int)(sc_y0 * RY) >> 5;
         /* hacia fuera, salvo que sobren menos de 3 pixeles: si no, la escena asoma en la banda negra */
-        int x1 = ((int)(sc_x1 * RX + 29) >> 5) - 1, y1 = ((int)(sc_y1 * RY + 29) >> 5) - 1;
+        int x1 = ((int)(sc_x1 * RX + 31.99f) >> 5) - 1, y1 = ((int)(sc_y1 * RY + 31.99f) >> 5) - 1; /* hacia fuera */
         if (x1 > dc_gfx_w / 32 - 1) x1 = dc_gfx_w / 32 - 1;
         if (y1 > 14) y1 = 14;
         if (x1 < x0) x1 = x0;
@@ -672,6 +674,26 @@ static float tri_mode(int *l, Mode *m)
     if (zu) seen3d = 1; /* quien cambie mode_dirty vuelve a pasar por aqui */
     if ((om_l >> 10 & 3) == 3) k *= 1.0005f; /* calcomanias */
     return k;
+}
+
+/* dc_st.h: que ejes de la textura puesta se repiten, y cada cuanto */
+static DcWrap st_wrap[2];
+static void st_setup(void)
+{
+    float half = (om_h >> 12 & 3) ? 0.5f : 0.0f;
+    for (int a = 0; a < 2; a++) {
+        float k = uv0[2 * a], texel = a ? t0.sv : t0.su;
+        DcWrap *w = &st_wrap[a];
+        w->bits = 0;
+        /* 0x8000 << ... : bits de clamp (16 S, 15 T) y de espejo (18 S, 17 T) */
+        if (!have_tex || !(t0.seam >> a & 1) || k <= 0 || (t0.wrap & (a ? 1 << 15 | 1 << 17 : 1 << 16 | 1 << 18))) continue;
+        int per = (int)(32.0f / k + 0.5f), one = (int)(32.0f * texel / k + 0.5f);
+        if (per < 64 || per > 16384 || (per & (per - 1)) || one < 1) continue;
+        w->bits = __builtin_ctz(per);
+        w->ofs = (int)((half * texel - uv0[2 * a + 1]) * 32.0f / k);
+        w->margin = half ? one : 1;
+        w->tol = one / 2;
+    }
 }
 
 static void draw_pass(int l, const Mode *m, const Coef *c, const DcTex *t,
@@ -800,6 +822,9 @@ static PIECE void triangle(const uint32_t *p, int quad)
     if (tex && (p[0] & 0x800)) {
         for (i = 0; i < n; i++) st[i] = calc_st(p[4 + i]);
         stp = st;
+    } else if (tex) {
+        st_setup();
+        stp = dc_st_inset(st_wrap, p + 4, n, st);
     }
     for (i = 0; i < n; i++) {
         const DcVtx *v = &vtx[slot[i]];
@@ -851,6 +876,7 @@ again:
     bump = dc_bump_live && !dc_shadow_kind && l == L_OP && tex && have_tex && t0.bump;
     recv = 0;
     if (dc_shadow_live && !dc_shadow_kind && l == L_OP) { recv = dc_shadow_batch(vtx); xm_which = 0; }
+    if (tex) st_setup();
     su = uv0[0] * (1 / 32.0f); sv = uv0[2] * (1 / 32.0f); ou = uv0[1]; ov = uv0[3];
     if (l == L_OP) { o = (V *)pvr_dr_addr; lim = (V *)~0u; step = 0; flip = 32; }
     else { o = out[l].base + (int)out[l].n - 1; lim = out[l].base + out[l].max - 7; step = 32; flip = 0; }
@@ -901,15 +927,17 @@ again:
                 && (!quad || x2 * (v3->sy - y) - y2 * (v3->sx - x) >= 0)) goto next;
         }
         if (o > lim) { dc_gfx_stats.dropped++; goto next; }
+        uint32_t stw[4];
+        const uint32_t *sp = tex ? dc_st_inset(st_wrap, p + 4, 3 + quad, stw) : p + 4;
         if (quad) {
-            EMIT(v1, k1, col >> 8 & 255, p[5], PVR_CMD_VERTEX);
-            EMIT(v0, k0, col >> 16 & 255, p[4], PVR_CMD_VERTEX);
-            EMIT(v2, k2, col & 255, p[6], PVR_CMD_VERTEX);
-            EMIT(v3, k3, col >> 24, p[7], PVR_CMD_VERTEX_EOL);
+            EMIT(v1, k1, col >> 8 & 255, sp[1], PVR_CMD_VERTEX);
+            EMIT(v0, k0, col >> 16 & 255, sp[0], PVR_CMD_VERTEX);
+            EMIT(v2, k2, col & 255, sp[2], PVR_CMD_VERTEX);
+            EMIT(v3, k3, col >> 24, sp[3], PVR_CMD_VERTEX_EOL);
         } else {
-            EMIT(v0, k0, col >> 16 & 255, p[4], PVR_CMD_VERTEX);
-            EMIT(v1, k1, col >> 8 & 255, p[5], PVR_CMD_VERTEX);
-            EMIT(v2, k2, col & 255, p[6], PVR_CMD_VERTEX_EOL);
+            EMIT(v0, k0, col >> 16 & 255, sp[0], PVR_CMD_VERTEX);
+            EMIT(v1, k1, col >> 8 & 255, sp[1], PVR_CMD_VERTEX);
+            EMIT(v2, k2, col & 255, sp[2], PVR_CMD_VERTEX_EOL);
         }
         dc_gfx_stats.verts += 3 + quad;
         dc_gfx_stats.tris += 1 + quad;
@@ -923,7 +951,7 @@ again:
             uint32_t li[4];
             for (int i = 0; i < 3 + quad; i++) {
                 const DcVtx *a = q[od[i]];
-                uint32_t st = p[4 + od[i]];
+                uint32_t st = sp[od[i]];
                 li[i] = lit[(col >> (16 - 8 * od[i] & 31) & 255) >> 2]; /* 16, 8, 0, 24 */
                 pp[i][0] = a->x; pp[i][1] = a->y; pp[i][2] = a->w;
                 uv[i][0] = (int16_t)(st >> 16) * su + ou; uv[i][1] = (int16_t)st * sv + ov;

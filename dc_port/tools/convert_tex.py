@@ -12,6 +12,7 @@ TEX.DIR (little-endian): 'IJTX', u32 cantidad, u32 bytes de TEX.BIN, u32 0, y po
                              2 clamp S, 3 clamp T (si no, repite; ninguna usa espejo)
                              4 S x2, 5 T x2 (tile shift -1: la coordenada se dobla)
                              6-8 efecto TEX_FX_* (agua...), 9 G_TD_DETAIL
+                             10 S, 11 T: los bordes opuestos no encajan (dc_st.h evita que se mezclen)
                              16-21 cuadros de la animacion, solo en el primero; los demas son los ids
                              que siguen en la lista del nivel
     u16 w, h, n64_w, n64_h   del PowerVR y de la N64: las UV de la N64 van en texeles de n64_w/n64_h
@@ -178,6 +179,17 @@ def alpha_kind(w0, w1):
 def flags_of(w0, w1):
     return (alpha_kind(w0, w1) | (not w0 & 0x2000) << 2 | (not w0 & 0x4000) << 3 | (w1 >> 5 & 3) << 4
             | (w1 >> 9 & 7) << 6 | (w1 >> 7 & 1) << 9 | ((w0 >> 27) + 1 << 16 if w0 >> 27 else 0))
+
+
+def seam_bits(a):
+    """Bits 10 (S) y 11 (T): al repetirla, la ultima columna o fila contra la primera se nota bastante mas que
+    cualquier par de vecinas; el filtro dejaria ahi una linea donde termina un poligono."""
+    a, bits = a.astype(float), 0
+    for axis, bit in ((1, 10), (0, 11)):
+        inside = np.abs(np.diff(a, axis=axis)).mean()
+        edge = np.abs(a.take(0, axis) - a.take(-1, axis)).mean()
+        bits |= (edge > 2 * inside + 8) << bit
+    return int(bits)
 
 
 # ---- Destino: PowerVR ----
@@ -358,7 +370,7 @@ def convert(src, out):
                 # contra lo que dan los 16 bits: es la perdida que anade el VQ
                 if psnr(decode_pvr(small, pvr | VQ, w, h)[..., :ch], decode_pvr(data, pvr, w, h)[..., :ch]) >= VQ_PSNR:
                     pvr, data = pvr | VQ, small
-            entries.append(struct.pack(ENTRY, pos, len(data), pvr, flags_of(w0, w1), w, h, n64_w, n64_h, w0, w1))
+            entries.append(struct.pack(ENTRY, pos, len(data), pvr, flags_of(w0, w1) | seam_bits(levels[0]), w, h, n64_w, n64_h, w0, w1))
             f.write(data)
             pos += len(data)
     with open(os.path.join(out, 'TEX.DIR'), 'wb') as f:
@@ -435,7 +447,7 @@ def check(src, entries, data):
         padded += src.padded
         if not src.padding_ok:
             bad.append(f'{i}: relleno de fila')
-        if (s0, s1) != (w0, w1) or off != pos or off % 32 or flags != flags_of(w0, w1) or (n64_h, n64_w) != levels[0].shape[:2]:
+        if (s0, s1) != (w0, w1) or off != pos or off % 32 or flags != flags_of(w0, w1) | seam_bits(src.decode(i)[2][0]) or (n64_h, n64_w) != levels[0].shape[:2]:
             bad.append(f'{i}: entrada del directorio')
         pos = off + size
         n, sq = w * h, w == h

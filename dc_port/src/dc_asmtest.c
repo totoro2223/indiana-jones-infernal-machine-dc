@@ -10,6 +10,7 @@
 #include <dc/matrix.h>
 
 #include "dc_geom.h"
+#include "dc_st.h"
 
 #define PAIR(ret, name, args) extern ret name args; extern ret ref_##name args
 PAIR(void, math_scalar_util_3, (const float *, const float *, float *));
@@ -312,10 +313,31 @@ static int test_copy(void)
     return 1;
 }
 
+static int test_wrap(void) /* dc_st.h con una textura de 32 texeles */
+{
+    const DcWrap w[2] = { { 10, 0, 32, 16 }, { 10, 0, 32, 16 } };
+#define ST(s, t) ((uint32_t)(uint16_t)(s) << 16 | (uint16_t)(t))
+    static const uint32_t in[3][3] = {
+        { ST(0, 1024), ST(1024, 2048), ST(512, 1500) },   /* cabe: los bordes entran medio texel */
+        { ST(-1024, -8), ST(0, 1032), ST(-40, 500) },     /* cabe, negativos y con algo de holgura */
+        { ST(0, 0), ST(2048, 3072), ST(100, 100) },       /* repite: no se toca */
+    };
+    static const uint32_t want[3][3] = {
+        { ST(0, 1024), ST(992, 2016), ST(512, 1500) },
+        { ST(-1024, 0), ST(-32, 992), ST(-40, 500) },
+        { ST(0, 0), ST(2048, 3072), ST(100, 100) },
+    };
+#undef ST
+    uint32_t out[4];
+    for (int i = 0; i < 3; i++)
+        if (memcmp(dc_st_inset(w, in[i], 3, out), want[i], sizeof want[i])) return 0;
+    return 1;
+}
+
 int dc_asm_selftest(void)
 {
     static const struct { const char *name; int (*fn)(void); } tests[] = {
-        {"matematicas", test_math}, {"visibilidad", test_rle}, {"vertices", test_xform}, {"luces", test_light}, {"copias", test_copy}, {"silueta", test_span}, {"sombra", test_shadow}, {"vertice", test_vertex}};
+        {"matematicas", test_math}, {"visibilidad", test_rle}, {"vertices", test_xform}, {"luces", test_light}, {"copias", test_copy}, {"silueta", test_span}, {"sombra", test_shadow}, {"vertice", test_vertex}, {"costuras", test_wrap}};
     float a[12], b[12];
     int ok = 1;
     for (unsigned i = 0; i < sizeof(tests) / sizeof(*tests); i++)
